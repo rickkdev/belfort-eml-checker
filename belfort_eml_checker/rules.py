@@ -75,7 +75,7 @@ def reduction(node: Node, op: str) -> Rule:
     dims = (dims,) if isinstance(dims, int) else dims or range(len(input_shape))
     if any(not isinstance(dim, int) for dim in dims):
         return unknown("Reduction dimensions are not static.", CHECKS)
-    if sum(input_shape[dim] != 1 for dim in dims) <= 1:
+    if not input_shape or sum(input_shape[dim] != 1 for dim in dims) <= 1:
         return SUPPORTED
     fix = (
         "Use nn.AdaptiveAvgPool2d(1) for a spatial mean (then reshape), "

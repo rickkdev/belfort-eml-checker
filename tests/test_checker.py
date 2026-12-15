@@ -99,6 +99,16 @@ def test_fixes_and_singleton_reduction():
     assert check_model(model, torch.zeros(1, 3, 1, 4)).operations[0].status == "supported"
 
 
+def test_scalar_reduction_with_explicit_dim(belfort):
+    class ScalarSum(nn.Module):
+        def forward(self, x):
+            return x.sum(dim=0)
+
+    report = check_model(ScalarSum().eval(), torch.tensor(2.), local_compile=True)
+    assert report.verdict == "supported"
+    assert report.local_compile.status == "accepted"
+
+
 def test_plaintext_only_max_pool(belfort):
     from typing import Annotated
 
