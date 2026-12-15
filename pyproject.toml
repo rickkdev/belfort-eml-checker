@@ -15,9 +15,14 @@ dependencies = ["torch>=2.13,<2.14"]
 [project.optional-dependencies]
 compile = ["belfort-ml==0.3.0"]
 test = ["pytest>=8", "torchvision>=0.28,<0.29"]
+web = ["fastapi>=0.115,<0.116", "uvicorn>=0.34,<0.35", "httpx>=0.28,<0.29", "timm==1.0.22", "torchvision>=0.28,<0.29"]
 
 [project.scripts]
 belfort-eml-checker = "belfort_eml_checker.cli:main"
+belfort-model-catalog = "belfort_eml_checker.catalog:main"
+
+[tool.setuptools.package-data]
+belfort_eml_checker = ["catalog_web/*"]
 
 [tool.setuptools.packages.find]
 include = ["belfort_eml_checker*"]
