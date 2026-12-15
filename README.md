@@ -161,6 +161,8 @@ add `--force` to rerun unchanged analyses.
 Use `--sources hf-text-audio` to discover more text and audio entries and continue
 screening already saved models. Each text/audio pass has a 180-second budget,
 and each graph worker has a 75-second timeout (or less if the pass is ending).
+Transformers workers also have a 2 GiB virtual-memory ceiling. On systems that
+cannot enforce it, Transformers entries stay unverified.
 
 To publish the saved catalog without a Python server, export a read-only snapshot:
 

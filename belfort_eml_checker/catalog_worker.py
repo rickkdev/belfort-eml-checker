@@ -5,6 +5,11 @@ import sys
 
 from belfort_eml_checker.catalog_transformers import OutsideBounds, transformer_model
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
 TORCHVISION_ARCHITECTURES = (
     "resnet18", "mobilenet_v2", "mobilenet_v3_small", "mobilenet_v3_large",
     "shufflenet_v2_x0_5", "shufflenet_v2_x1_0", "shufflenet_v2_x1_5", "shufflenet_v2_x2_0",
@@ -16,6 +21,18 @@ TORCHVISION_ARCHITECTURES = (
 TORCHAUDIO_ARCHITECTURES = {"wav2letter": "Wav2Letter", "wav2vec2_small": "wav2vec2_model",
                             "conv_tasnet_base": "conv_tasnet_base", "deepspeech_small": "DeepSpeech"}
 MAX_PARAMETERS = 15_000_000
+TRANSFORMERS_MEMORY_BYTES = 2 * 1024**3
+
+
+def limit_transformers_memory():
+    if not hasattr(resource, "RLIMIT_AS"):
+        raise OutsideBounds("Native Transformers analysis requires a worker memory limit on this platform.")
+    try:
+        limits = resource.getrlimit(resource.RLIMIT_AS)
+        cap = min([TRANSFORMERS_MEMORY_BYTES, *(limit for limit in limits if limit != resource.RLIM_INFINITY)])
+        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    except (OSError, ValueError) as exc:
+        raise OutsideBounds("A Transformers worker memory limit could not be set.") from exc
 
 
 def torchaudio_model(architecture, torch):
@@ -140,9 +157,14 @@ if __name__ == "__main__":
             import timm
             result = timm.list_models()
         else:
-            result = analyze(json.loads(sys.stdin.read(16384)))
+            config = json.loads(sys.stdin.read(16384))
+            if config.get("source") == "transformers":
+                limit_transformers_memory()
+            result = analyze(config)
     except OutsideBounds as exc:
         result = {"error": str(exc), "skipped": True}
+    except MemoryError:
+        result = {"error": "The isolated analyzer ran out of memory; this model remains unverified."}
     except Exception as exc:
         result = {"error": f"Local analysis unavailable: {type(exc).__name__}: {str(exc)[:300]}"}
     print(json.dumps(result))

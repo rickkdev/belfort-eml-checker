@@ -789,6 +789,36 @@ def test_torchaudio_audio_graph(architecture, blocker):
                for item in result["report"]["operations"])
 
 
+@pytest.mark.parametrize("existing_limit", [-1, 1024**3])
+def test_transformers_memory_limit_respects_existing_limit(monkeypatch, existing_limit):
+    resource = pytest.importorskip("resource")
+    from belfort_eml_checker import catalog_worker
+
+    if not hasattr(resource, "RLIMIT_AS"):
+        pytest.skip("This platform has no address-space resource limit")
+    if existing_limit == -1:
+        existing_limit = resource.RLIM_INFINITY
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (existing_limit, resource.RLIM_INFINITY))
+    applied = []
+    monkeypatch.setattr(resource, "setrlimit", lambda kind, limits: applied.append((kind, limits)))
+
+    catalog_worker.limit_transformers_memory()
+    expected = 2 * 1024**3 if existing_limit == resource.RLIM_INFINITY else existing_limit
+    assert applied == [(resource.RLIMIT_AS, (expected, expected))]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux permits setting the address-space limit")
+def test_transformers_worker_analyzes_under_memory_limit():
+    pytest.importorskip("transformers")
+    result = catalog.run_worker(serialized=json.dumps({
+        "source": "transformers",
+        "config": {"model_type": "bert", "hidden_size": 32, "num_attention_heads": 4,
+                   "num_hidden_layers": 1, "intermediate_size": 64, "vocab_size": 100},
+    }))
+    assert result["architecture"] == "BertModel", result
+    assert result["report"]["verdict"] == "unsupported"
+
+
 def test_hub_batch_resumes_from_saved_rows_and_honors_deadline(client, monkeypatch):
     monkeypatch.setattr(catalog, "hf_records", lambda *args, **kwargs: ())
     monkeypatch.setattr(catalog, "HUB_ANALYSIS_WORKERS", 1)
