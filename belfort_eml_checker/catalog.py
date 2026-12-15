@@ -31,6 +31,23 @@ SEED_SEARCHES = ("repvgg_a0", "repvgg_a1", "resnet18", "resnet10t", "mobilenetv3
 DISCOVERY_PAGES = 2
 PAGE_SIZE = 8
 DISCOVERY_LIMIT = 160
+# Hub task names from https://huggingface.co/api/tasks, plus time-series forecasting.
+# A legacy website `filter=task` means pipeline_tag, not an arbitrary model-card tag.
+PIPELINE_TASKS = frozenset({
+    "any-to-any", "audio-classification", "audio-to-audio", "audio-text-to-text",
+    "automatic-speech-recognition", "depth-estimation", "document-question-answering",
+    "visual-document-retrieval", "feature-extraction", "fill-mask", "image-classification",
+    "image-feature-extraction", "image-segmentation", "image-to-image", "image-text-to-text",
+    "image-text-to-image", "image-text-to-video", "image-to-text", "image-to-video",
+    "keypoint-detection", "mask-generation", "object-detection", "video-classification",
+    "question-answering", "reinforcement-learning", "sentence-similarity", "summarization",
+    "table-question-answering", "tabular-classification", "tabular-regression",
+    "text-classification", "text-generation", "text-ranking", "text-to-image", "text-to-speech",
+    "text-to-video", "token-classification", "translation", "unconditional-image-generation",
+    "video-text-to-text", "video-to-video", "visual-question-answering", "zero-shot-classification",
+    "zero-shot-image-classification", "zero-shot-object-detection", "text-to-3d", "image-to-3d",
+    "time-series-forecasting",
+})
 
 
 def now():
@@ -128,6 +145,11 @@ def parse_link(link: str):
                 or any(len(values) != 1 or len(values[0]) > 100 for values in query.values())):
             raise ValueError("Remove unsupported or repeated listing filters.")
         fields = {key: values[0] for key, values in query.items()}
+        if fields.get("filter") in PIPELINE_TASKS:
+            task = fields.pop("filter")
+            if "pipeline_tag" in fields and fields["pipeline_tag"] != task:
+                raise ValueError("Use one task filter.")
+            fields["pipeline_tag"] = task
         if "library" in fields:
             library = fields.pop("library")
             fields["filter"] = list(dict.fromkeys([fields["filter"], library])) if "filter" in fields else library

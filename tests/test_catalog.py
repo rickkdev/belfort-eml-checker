@@ -140,6 +140,20 @@ def test_library_and_tag_listing_filters_are_combined(monkeypatch):
     assert calls[0]["filter"] == ["license:mit", "timm"]
 
 
+@pytest.mark.parametrize("task", ["object-detection", "text-generation", "tabular-regression", "time-series-forecasting"])
+def test_legacy_task_filter_is_a_pipeline_constraint(monkeypatch, task):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link(f"https://huggingface.co/models?library=timm&filter={task}")
+    assert calls[0]["pipeline_tag"] == task
+    assert calls[0]["filter"] == "timm"
+
+
+def test_conflicting_task_filters_are_rejected():
+    with pytest.raises(ValueError, match="task"):
+        catalog.parse_link("https://huggingface.co/models?filter=object-detection&pipeline_tag=image-classification")
+
+
 @pytest.mark.parametrize("task,kind", [
     ("image-classification", "image"), ("object-detection", "image"),
     ("tabular-classification", "tabular"), ("tabular-regression", "tabular"),
