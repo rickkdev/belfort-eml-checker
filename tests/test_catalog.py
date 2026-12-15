@@ -108,6 +108,18 @@ def test_listing_preserves_author_filter(monkeypatch):
     assert calls[0]["sort"] == "likes"
 
 
+def test_listing_preserves_image_classification_task(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_json", lambda path, params: calls.append(params) or [])
+    catalog.resolve_link("https://huggingface.co/models?pipeline_tag=image-classification&search=tiny")
+    assert calls[0]["pipeline_tag"] == "image-classification"
+
+
+@pytest.mark.parametrize("sort,api_sort", [("created", "createdAt"), ("modified", "lastModified")])
+def test_listing_maps_website_date_sorts(sort, api_sort):
+    assert catalog.parse_link(f"https://huggingface.co/models?sort={sort}") == ("listing", {"sort": api_sort})
+
+
 def test_unsupported_listing_filter_does_not_import_different_list():
     with pytest.raises(ValueError, match="filter"):
         catalog.parse_link("https://huggingface.co/models?pipeline_tag=text-generation")

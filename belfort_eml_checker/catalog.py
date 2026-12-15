@@ -87,7 +87,7 @@ def parse_link(link: str):
                 or query.get("library", ["timm"])[0] != "timm"
                 or query.get("pipeline_tag", ["image-classification"])[0] != "image-classification"):
             raise ValueError("This first adapter supports timm image listings; remove unsupported filters.")
-        fields = {key: values[0][:100] for key, values in query.items() if key in {"search", "author", "sort"}}
+        fields = {key: values[0][:100] for key, values in query.items() if key in {"search", "author", "sort", "pipeline_tag"}}
         if fields.get("sort", "downloads") not in {"downloads", "likes", "trending", "trendingScore", "lastModified", "createdAt"}:
             raise ValueError("Use a downloads, likes, trending, or date sort filter.")
         if fields.get("sort") == "trending":
