@@ -15,7 +15,8 @@ dependencies = ["torch>=2.13,<2.14"]
 [project.optional-dependencies]
 compile = ["belfort-ml==0.3.0"]
 test = ["pytest>=8", "torchvision>=0.28,<0.29"]
-web = ["fastapi>=0.115,<0.116", "uvicorn>=0.34,<0.35", "httpx>=0.28,<0.29", "timm==1.0.22", "torchvision>=0.28,<0.29"]
+web = ["fastapi>=0.115,<0.116", "uvicorn>=0.34,<0.35", "httpx>=0.28,<0.29", "timm==1.0.22", "torchvision>=0.28,<0.29", "transformers>=4.57,<5"]
+audio = ["torchaudio>=2.11,<3"]
 
 [project.scripts]
 belfort-eml-checker = "belfort_eml_checker.cli:main"

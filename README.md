@@ -120,8 +120,10 @@ MIT licensed; not affiliated with Belfort.
 
 ## Model atlas website
 
-A searchable catalog of Hugging Face, timm, torchvision and ONNX Model Zoo entries, plus two
-clearly labeled **untrained local fixtures** for tabular and 1D sensor inputs.
+A searchable catalog of Hugging Face, timm, torchvision, torchaudio and ONNX Model Zoo
+entries across image, audio, tabular, text and other modalities. **Untrained local
+fixtures** cover tabular MLPs, waveforms, sensor inputs and pooling precomputed text
+embeddings (not tokenization or embedding lookup).
 It constructs bounded, installed architectures with **random weights** and
 runs this library's static checker. It does not download
 weights, execute Hub code, call Belfort, or claim encrypted compatibility.
@@ -136,14 +138,18 @@ and parameter count, source and input type, inspect operation reports, and expor
 filtered shortlist across all pages as JSON. Paste a Hugging Face model root link, a collection
 link, or a `/models?search=…` listing URL. Listings preserve library, author, task
 and sort filters, following at most two pages of eight results. Collections
-remain capped at 12 models. Non-timm Hub models remain metadata-only and
-**not analyzed**, never assumed compatible.
+remain capped at 12 models. Selected small BERT, DistilBERT, RoBERTa, Wav2Vec2
+and HuBERT graphs use only a revision-pinned public config and locally installed
+Transformers code (no remote code or weights). Other Hub models, including
+unsupported tabular libraries, remain metadata-only, never assumed compatible.
 
 **Refresh catalog** starts a background job. The page shows progress as rows
 are saved, and the catalog stays searchable during discovery and analysis.
-Refresh indexes up to 3,000 public Hub entries across timm and broader listings,
-every installed timm architecture, ONNX Model Zoo manifest metadata, 24
-torchvision architectures, and two local fixtures. ONNX records are metadata
+Refresh indexes up to 3,000 public Hub entries across timm, targeted audio,
+text and tabular listings, and broader listings. It also discovers installed
+timm architectures, ONNX Model Zoo manifest metadata, selected torchvision and
+torchaudio architectures, and local fixtures. Install `.[web,audio,test]` for
+the optional torchaudio analyzer. ONNX records are metadata
 only. Discovery is not an exhaustive Hub index, and saved rows remain available
 if an upstream request fails. Unchanged analyses are reused.
 

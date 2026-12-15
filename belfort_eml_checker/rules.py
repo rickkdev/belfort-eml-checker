@@ -152,6 +152,15 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
             "Identical interpolation when moved unchanged; redesign may require retraining.",
             INDEXED, GATHER,
         )
+    if op == "embedding":
+        if arg(node, "indices", 1) not in encrypted:
+            return unknown("No verified lowering for an embedding lookup with fixed indices.", CHECKS)
+        return unsupported(
+            "Embedding lookup uses encrypted token IDs as indices.",
+            "Supply precomputed embeddings as model inputs instead of looking up encrypted token IDs.",
+            "Equivalent if the precomputed embeddings use the same table and token IDs.",
+            INDEXED, GATHER,
+        )
     if op in INDEXING:
         if not secret:
             return unknown("Tensor indexing may lower to indexed Linalg even on plaintext.", CHECKS)
