@@ -210,13 +210,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="Scrape and check the starting catalog, then exit")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address; use 0.0.0.0 only behind an authenticated proxy")
     args = parser.parse_args()
     if args.refresh:
         result = refresh()
         print(json.dumps({"imported": len(result["imported"]), "errors": result["errors"]}))
     else:
         import uvicorn
-        uvicorn.run(app, host="0.0.0.0", port=args.port)
+        uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

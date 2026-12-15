@@ -143,6 +143,8 @@ Analysis is limited to named, installed timm architectures with ≤15M parameter
 separate process. Reports use config metadata at an immutable Hub revision.
 The catalog stores its data in `.work/catalog.sqlite3`; set `CATALOG_DB` to keep
 it outside a deployment directory. No shared/private credentials are required.
+The server binds to loopback by default. For an authenticated hosting proxy,
+use `--host 0.0.0.0`; the catalog has shared edits, not per-user accounts.
 
 **Candidates** have no static unsupported or unknown operations. Approximation
 targets still need calibration and held-out accuracy validation. Trained-model
