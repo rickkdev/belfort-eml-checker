@@ -794,13 +794,14 @@ def test_targeted_hub_discovery_with_small_limit(monkeypatch, limit):
         "image-to-video", "image-to-image", "video-to-video", "audio-text-to-text",
         "summarization", "translation",
     )),
-    {"library_name": "diffusers"}, {"library_name": "GGUF"},
+    {"library_name": "diffusers"}, {"library_name": "GGUF"}, {"library_name": "basalt"},
     {"tags": ["license:mit", "format:gguf"]}, {"tags": ["text-generation"]},
     {"gguf": {"architecture": "llama"}},
-    {"id": "org/example-GGUF"}, {"id": "org/example-AWQ"}, {"id": "org/example-MLX-4bit"},
+    {"id": "org/example-GGUF"}, {"id": "org/example_GGUFs"},
+    {"id": "org/example-AWQ"}, {"id": "org/example-MLX-4bit"},
     {"id": "org/tiny-LlamaForCausalLM"},
     {"parameters": 50_000_001}, {"safetensors": {"total": 70_000_000}},
-    *({"id": f"org/model-{size}"} for size in ("7B", "14B", "27B", "35B", "1.5B", "0.5B", "70M")),
+    *({"id": f"org/model-{size}"} for size in ("7B", "14B", "27B", "35B", "1.5B", "0.5B", "70M", "8x7B", "8x10M")),
     {"id": "org/model-70M", "safetensors": {"total": "unknown"}},
 ])
 def test_hub_discovery_rejects_non_catalog_models_before_counting_quota(monkeypatch, item):

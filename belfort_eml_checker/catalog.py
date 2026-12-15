@@ -79,15 +79,15 @@ GENERATIVE_TASKS = frozenset({
     "unconditional-image-generation", "video-text-to-text", "video-to-video",
 })
 NON_EML_FORMAT = re.compile(
-    r"(?<![a-z0-9])(?:gguf|ggml|gptq|awq|exl2|nvfp4|(?:mlx[-_.])?[2-8][-_]?bit|q[2-8]_[0-9km])"
+    r"(?<![a-z0-9])(?:ggufs?|ggml|gptq|awq|exl2|nvfp4|(?:mlx[-_.])?[2-8][-_]?bit|q[2-8]_[0-9km])"
     r"(?![a-z0-9])", re.I,
 )
 NON_EML_METADATA = GENERATIVE_TASKS | {
-    "causal-lm", "causallm", "comfyui", "diffusers", "diffusion-single-file",
+    "basalt", "causal-lm", "causallm", "comfyui", "diffusers", "diffusion-single-file",
     "gpt-neox", "litert-lm", "llama.cpp", "llm", "minimax-h3", "text2text-generation",
 }
 MAX_CATALOG_PARAMETERS = 50_000_000
-PARAMETER_HINT = re.compile(r"(?:^|[-_.])(?:[ae](?=\d))?(\d+(?:\.\d+)?)([mb])(?=$|[-_.@])", re.I)
+PARAMETER_HINT = re.compile(r"(?:^|[-_.])(?:[ae]|(\d+)x)?(\d+(?:\.\d+)?)([mb])(?=$|[-_.@])", re.I)
 GENERATIVE_ARCHITECTURE = re.compile(r"For(?:CausalLM|ImageTextToText)$", re.I)
 
 
@@ -105,8 +105,8 @@ def catalog_candidate(record, *, tags=()):
     if type(count) is int and count > 0:
         return count <= MAX_CATALOG_PARAMETERS
     return not any(
-        float(size) * (1_000_000_000 if unit.lower() == "b" else 1_000_000) > MAX_CATALOG_PARAMETERS
-        for size, unit in PARAMETER_HINT.findall(model_name)
+        int(experts or 1) * float(size) * (1_000_000_000 if unit.lower() == "b" else 1_000_000)
+        > MAX_CATALOG_PARAMETERS for experts, size, unit in PARAMETER_HINT.findall(model_name)
     )
 
 
