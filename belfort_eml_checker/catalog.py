@@ -196,7 +196,7 @@ def inspect_model(model_id):
     if SLUG.fullmatch(info.get("id", "")):
         model_id = info["id"]
     record = {"id": model_id, "url": "https://huggingface.co/" + model_id,
-              "source": "Hugging Face", "downloads": info.get("downloads", 0),
+              "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads", 0),
               "likes": info.get("likes", 0), "task": info.get("pipeline_tag", "unlisted"),
               "license": (info.get("cardData") or {}).get("license", "not listed"),
               "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed"}
