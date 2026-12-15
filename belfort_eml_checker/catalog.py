@@ -584,6 +584,8 @@ def hf_records(limit, on_error, *, targeted_only=False):
         ({}, limit),
     ]
     for filters, quota in listings:
+        if len(seen) >= limit:
+            break
         if not quota or (targeted_only and filters.get("pipeline_tag") not in AUDIO_TASKS | TEXT_TASKS):
             continue
         params = {"sort": "downloads", "direction": -1, "limit": min(HF_PAGE_SIZE, quota),

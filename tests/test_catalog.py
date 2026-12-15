@@ -669,6 +669,20 @@ def test_targeted_hub_discovery_with_small_limit(monkeypatch, limit):
     assert bool(queries) == bool(limit)
 
 
+@pytest.mark.parametrize("targeted_only", [False, True])
+def test_hub_discovery_stops_at_global_limit(monkeypatch, targeted_only):
+    queries = []
+
+    def pages(params, **kwargs):
+        queries.append(params)
+        yield [{"id": f"org/model-{len(queries)}"}]
+
+    monkeypatch.setattr(catalog, "listing_pages", pages)
+    records = list(catalog.hf_records(1, pytest.fail, targeted_only=targeted_only))
+    assert [record["id"] for record in records] == ["org/model-1"]
+    assert len(queries) == 1
+
+
 def test_non_image_discovery_keeps_hub_tabular_metadata_and_checks_transformers(client, monkeypatch):
     items = {
         "tabular-regression": {"id": "org/tabular", "library_name": "tabpfn"},
