@@ -72,6 +72,60 @@ AUDIO_TASKS = frozenset({"audio-classification", "audio-to-audio", "audio-text-t
 TEXT_TASKS = frozenset({"feature-extraction", "fill-mask", "question-answering", "sentence-similarity",
                         "summarization", "text-classification", "text-generation", "text-ranking",
                         "token-classification", "translation", "zero-shot-classification"})
+GENERATIVE_TASKS = frozenset({
+    "any-to-any", "audio-text-to-text", "image-text-to-image", "image-text-to-text",
+    "image-text-to-video", "image-to-3d", "image-to-image", "image-to-video", "summarization",
+    "text-generation", "text-to-3d", "text-to-audio", "text-to-image", "text-to-video", "translation",
+    "unconditional-image-generation", "video-text-to-text", "video-to-video",
+})
+NON_EML_FORMAT = re.compile(
+    r"(?<![a-z0-9])(?:gguf|ggml|gptq|awq|exl2|nvfp4|(?:mlx[-_.])?[2-8][-_]?bit|q[2-8]_[0-9km])"
+    r"(?![a-z0-9])", re.I,
+)
+NON_EML_METADATA = GENERATIVE_TASKS | {
+    "causal-lm", "causallm", "comfyui", "diffusers", "diffusion-single-file",
+    "gpt-neox", "litert-lm", "llama.cpp", "llm", "minimax-h3", "text2text-generation",
+}
+MAX_CATALOG_PARAMETERS = 50_000_000
+PARAMETER_HINT = re.compile(r"(?:^|[-_.])(?:[ae](?=\d))?(\d+(?:\.\d+)?)([mb])(?=$|[-_.@])", re.I)
+GENERATIVE_ARCHITECTURE = re.compile(r"For(?:CausalLM|ImageTextToText)$", re.I)
+
+
+def catalog_candidate(record, *, tags=()):
+    model_name = record["id"].rsplit("/", 1)[-1]
+    if (NON_EML_FORMAT.search(model_name) or GENERATIVE_ARCHITECTURE.search(model_name)
+            or GENERATIVE_ARCHITECTURE.search(record.get("architecture") or "")):
+        return False
+    for label in (record.get("task"), record.get("library_name"), *tags):
+        if isinstance(label, str):
+            label = label.casefold()
+            if label in NON_EML_METADATA or NON_EML_FORMAT.search(label):
+                return False
+    count = record.get("parameters")
+    if type(count) is int and count > 0:
+        return count <= MAX_CATALOG_PARAMETERS
+    return not any(
+        float(size) * (1_000_000_000 if unit.lower() == "b" else 1_000_000) > MAX_CATALOG_PARAMETERS
+        for size, unit in PARAMETER_HINT.findall(model_name)
+    )
+
+
+def hf_parameter_count(info):
+    safetensors = info.get("safetensors")
+    for count in (safetensors.get("total") if isinstance(safetensors, dict) else None,
+                  info.get("parameters")):
+        if type(count) is int and count > 0:
+            return count
+    return None
+
+
+def hf_catalog_candidate(record, info):
+    tags = info.get("tags")
+    return not info.get("gguf") and catalog_candidate(record, tags=tags if isinstance(tags, list) else ())
+
+
+class OutsideCatalog(ValueError):
+    pass
 
 
 def now():
@@ -165,12 +219,34 @@ def public_record(record, *, full=False):
     return model
 
 
-def save(record):
+def record_key(record):
     # Hub repositories and installed architectures can have the same public ID.
-    key = "installed:" + record["id"] if record.get("source") in {"timm", "torchaudio"} else record["id"]
+    return "installed:" + record["id"] if record.get("source") in {"timm", "torchaudio"} else record["id"]
+
+
+def save(record):
     with connect() as conn:
         conn.execute(f"INSERT OR REPLACE INTO models (id, data, {', '.join(FIELDS)}) VALUES (?,?,{','.join('?' for _ in FIELDS)})",
-                     (key, json.dumps(record), *indexed_values(record)))
+                     (record_key(record), json.dumps(record), *indexed_values(record)))
+
+
+def save_discovered(record):
+    if catalog_candidate(record):
+        save(record)
+    else:
+        delete_record(record)
+
+
+def delete_record(record):
+    with connect() as conn:
+        conn.execute("DELETE FROM models WHERE id=?", (record_key(record),))
+
+
+def prune_catalog():
+    with connect() as conn:
+        keys = [(key,) for key, data in conn.execute("SELECT id, data FROM models")
+                if not catalog_candidate(json.loads(data))]
+        conn.executemany("DELETE FROM models WHERE id=?", keys)
 
 
 def find_record(model_id, source=None):
@@ -403,11 +479,15 @@ def hf_adapter(library, task):
 
 
 def hf_record(model_id, info):
-    tags = info.get("tags") or []
+    tags = info.get("tags")
+    if not isinstance(tags, list):
+        tags = []
     license_tag = next((tag.removeprefix("license:") for tag in tags
                         if isinstance(tag, str) and tag.startswith("license:")), "not listed")
     task = info.get("pipeline_tag") or "unlisted"
+    parameters = hf_parameter_count(info)
     return {"id": model_id, "url": "https://huggingface.co/" + model_id,
+            **({"parameters": parameters} if parameters is not None else {}),
             "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads"),
             "likes": info.get("likes"), "author": info.get("author"), "last_modified": info.get("lastModified"),
             "task": task, "input_type": input_type(task),
@@ -437,6 +517,12 @@ def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
                                   "This configuration lacks a native model type or exceeds the analyzer's bounds.")
                 record["_analysis_key"] = key
                 return False, False
+            architectures = config.get("architectures")
+            if isinstance(architectures, list):
+                for name in architectures:
+                    if isinstance(name, str) and GENERATIVE_ARCHITECTURE.search(name):
+                        record["architecture"] = name
+                        return False, False
             checked, failed = apply_analysis(record, {"source": adapter, "config": config,
                                                       "modality": model_input_type(record)}, key)
             if checked:
@@ -476,6 +562,8 @@ def apply_analysis(record, config, key):
         return False, True
     if "error" in result:
         record["note"] = result["error"]
+        if "parameters" in result:
+            record["parameters"] = result["parameters"]
         if result.get("skipped"):
             record["_analysis_key"] = key
         return False, not result.get("skipped")
@@ -486,7 +574,9 @@ def apply_analysis(record, config, key):
 def preserve_analysis(record, previous):
     if (previous and (record["source"] != "Hugging Face" or previous.get("revision") == record["revision"])
             and previous.get("library_name") == record.get("library_name")):
-        for field in ("architecture", "parameters", "input_shape", "implementation",
+        if "parameters" in previous:
+            record.setdefault("parameters", previous["parameters"])
+        for field in ("architecture", "input_shape", "implementation",
                       "report", "verdict", "note", "_analysis_key", "checked_at", "revision"):
             if field in previous:
                 record[field] = previous[field]
@@ -494,7 +584,7 @@ def preserve_analysis(record, previous):
 
 
 def clear_analysis(record):
-    for field in ("parameters", "input_shape", "implementation", "report", "_analysis_key"):
+    for field in ("input_shape", "implementation", "report", "_analysis_key"):
         record.pop(field, None)
     record["verdict"] = "not-analyzed"
 
@@ -506,6 +596,9 @@ def inspect_model(model_id):
     if SLUG.fullmatch(info.get("id") or ""):
         model_id = info["id"]
     record = hf_record(model_id, info)
+    if not hf_catalog_candidate(record, info):
+        delete_record(record)
+        raise OutsideCatalog("This model is outside the catalog scope.")
     adapter = hf_adapter(record["library_name"], record["task"])
     if adapter:
         implementation = implementation_key(adapter)
@@ -514,6 +607,9 @@ def inspect_model(model_id):
             clear_analysis(record)
             if hf_analysis(record, implementation)[0] and adapter == "timm":
                 record.pop("note", None)
+    if not catalog_candidate(record):
+        delete_record(record)
+        raise OutsideCatalog("This model is outside the catalog scope.")
     save(record)
     return public_record(record, full=True)
 
@@ -523,6 +619,8 @@ def ingest(ids):
     for model_id in dict.fromkeys(ids):
         try:
             imported.append(inspect_model(model_id))
+        except OutsideCatalog as exc:
+            errors.append({"id": model_id, "error": str(exc)})
         except (httpx.HTTPError, ValueError, TypeError):
             errors.append({"id": model_id, "error": "Could not retrieve public model metadata. Check the link or try again later."})
     return {"imported": imported, "errors": errors, "checked_at": now()}
@@ -574,12 +672,17 @@ def onnx_records():
         tags = [tag.replace(" ", "-") for tag in (metadata.get("tags") or []) if isinstance(tag, str)]
         task = metadata.get("task") or next((tag for tag in tags if tag in PIPELINE_TASKS),
                                            tags[1] if len(tags) > 1 else "unlisted")
-        yield {"id": f"onnx/{path.removesuffix('.onnx')}@{opset}", "name": name,
+        record = {"id": f"onnx/{path.removesuffix('.onnx')}@{opset}", "name": name,
                "source": "ONNX Model Zoo", "task": task, "opset": opset,
                "license": metadata.get("license") or item.get("license") or "Not listed per model (zoo: Apache-2.0)",
                "url": "https://github.com/onnx/models/blob/main/" + quote(path),
                "revision": metadata.get("model_sha"), "checked_at": now(), "verdict": "not-analyzed",
                "note": "Metadata only. ONNX graph analysis is not available locally; no model file was downloaded."}
+        parameters = metadata.get("parameters")
+        if type(parameters) is int and parameters > 0:
+            record["parameters"] = parameters
+        if catalog_candidate(record, tags=tags):
+            yield record
 
 
 def hf_records(limit, on_error, *, targeted_only=False):
@@ -589,7 +692,6 @@ def hf_records(limit, on_error, *, targeted_only=False):
         ({"filter": "timm"}, min(500, limit // 3)),
         ({"filter": "transformers", "pipeline_tag": "fill-mask", "search": "tiny"}, focused),
         ({"filter": "transformers", "pipeline_tag": "automatic-speech-recognition", "search": "tiny-random"}, focused),
-        ({"filter": "transformers", "pipeline_tag": "text-generation", "search": "tiny-random"}, focused),
         ({"filter": "transformers", "pipeline_tag": "text-classification", "search": "tiny-random"}, focused),
         ({"filter": "transformers", "pipeline_tag": "audio-classification", "search": "tiny-random"}, focused),
         ({"pipeline_tag": "automatic-speech-recognition"}, focused),
@@ -606,7 +708,7 @@ def hf_records(limit, on_error, *, targeted_only=False):
             continue
         params = {"sort": "downloads", "direction": -1, "limit": min(HF_PAGE_SIZE, quota),
                   "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags", "author",
-                               "lastModified"], **filters}
+                               "lastModified", "safetensors", "gguf"], **filters}
         try:
             remaining = quota
             for page in listing_pages(params, pages=(quota + HF_PAGE_SIZE - 1) // HF_PAGE_SIZE + 3,
@@ -615,8 +717,11 @@ def hf_records(limit, on_error, *, targeted_only=False):
                     model_id = item.get("id") if isinstance(item, dict) else None
                     if not isinstance(model_id, str) or not HUB_ID.fullmatch(model_id) or model_id in seen:
                         continue
+                    record = hf_record(model_id, item)
+                    if not hf_catalog_candidate(record, item):
+                        continue
                     seen.add(model_id)
-                    yield hf_record(model_id, item)
+                    yield record
                     remaining -= 1
                     if not remaining or len(seen) >= limit:
                         break
@@ -717,7 +822,7 @@ def analyze_hub_batch(records, implementation, *, force, on_error):
                 except httpx.HTTPStatusError:
                     limited = True
                     continue
-                save(record)
+                save_discovered(record)
                 if failed:
                     on_error(record["id"], record["note"])
                 yield checked
@@ -741,6 +846,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
 
     if force:
         analyze_structure.cache_clear()
+    prune_catalog()
     discovered = processed = analyzed = 0
     transformers_pending = []
     for source in sources:
@@ -750,6 +856,8 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
             for record, adapter in discover(source, error, max_hf, max_timm):
                 if adapter:
                     preserve_analysis(record, find_record(record["id"], record["source"]))
+                if not catalog_candidate(record):
+                    continue
                 save(record)
                 discovered += 1
                 progress(discovered=1)
@@ -767,7 +875,8 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
         with connect() as conn:
             transformers_pending = [record for (data,) in conn.execute(
                 "SELECT data FROM models WHERE source='Hugging Face' AND input_type IN ('audio', 'text', 'other')"
-            ) if hf_adapter((record := json.loads(data)).get("library_name"), record["task"]) == "transformers"]
+            ) if catalog_candidate(record := json.loads(data))
+                and hf_adapter(record.get("library_name"), record["task"]) == "transformers"]
     if transformers_pending:
         if track:
             update_status(phase="Analyzing Hugging Face text and audio")
@@ -805,7 +914,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
                     record.pop("note", None)
             if failed:
                 error(record["id"], record["note"])
-            save(record)
+            save_discovered(record)
             progress(analyzed=int(checked))
         processed += 1
         progress(processed=1)
@@ -905,7 +1014,8 @@ def index():
 
 
 def export_static(output: Path):
-    models = select_models("", "all", "all", "all", "all", "downloads")
+    models = [record for record in select_models("", "all", "all", "all", "all", "downloads")
+              if catalog_candidate(record)]
     if not models:
         raise ValueError("The catalog is empty. Run --refresh before exporting.")
     html = catalog_html().replace("<body>", "<body data-static-catalog>", 1)

@@ -788,6 +788,83 @@ def test_targeted_hub_discovery_with_small_limit(monkeypatch, limit):
     assert bool(queries) == bool(limit)
 
 
+@pytest.mark.parametrize("item", [
+    *({"pipeline_tag": task} for task in (
+        "text-generation", "image-text-to-text", "text-to-image", "text-to-video",
+        "image-to-video", "image-to-image", "video-to-video", "audio-text-to-text",
+        "summarization", "translation",
+    )),
+    {"library_name": "diffusers"}, {"library_name": "GGUF"},
+    {"tags": ["license:mit", "format:gguf"]}, {"tags": ["text-generation"]},
+    {"gguf": {"architecture": "llama"}},
+    {"id": "org/example-GGUF"}, {"id": "org/example-AWQ"}, {"id": "org/example-MLX-4bit"},
+    {"id": "org/tiny-LlamaForCausalLM"},
+    {"parameters": 50_000_001}, {"safetensors": {"total": 70_000_000}},
+    *({"id": f"org/model-{size}"} for size in ("7B", "14B", "27B", "35B", "1.5B", "0.5B", "70M")),
+    {"id": "org/model-70M", "safetensors": {"total": "unknown"}},
+])
+def test_hub_discovery_rejects_non_catalog_models_before_counting_quota(monkeypatch, item):
+    def pages(params, **kwargs):
+        assert {"gguf", "safetensors"} <= set(params["expand[]"])
+        yield [{"id": "org/excluded", **item}, None, {"id": "org/eligible"}]
+
+    monkeypatch.setattr(catalog, "listing_pages", pages)
+    assert [record["id"] for record in catalog.hf_records(1, pytest.fail)] == ["org/eligible"]
+
+
+def test_hub_discovery_keeps_small_models_and_unknown_sizes(monkeypatch):
+    items = [
+        {"id": "org/mobilenet", "pipeline_tag": "image-classification", "safetensors": {"total": 5_000_000}},
+        {"id": "org/audio-q8", "pipeline_tag": "audio-classification"},
+        {"id": "org/regression", "pipeline_tag": "tabular-regression", "safetensors": {}},
+        {"id": "org/encoder-50M", "pipeline_tag": "feature-extraction"},
+        {"id": "org/model-0.05B", "pipeline_tag": "text-classification"},
+        {"id": "org/classifier-70M", "parameters": 50_000_000, "pipeline_tag": "text-classification"},
+        {"id": "timm/vit_small_patch14_dinov2.lvd142m", "pipeline_tag": "image-classification"},
+    ]
+    monkeypatch.setattr(catalog, "listing_pages", lambda *_args, **_kwargs: iter([items]))
+    records = list(catalog.hf_records(60, pytest.fail))
+    assert [record["id"] for record in records] == [item["id"] for item in items]
+    assert records[0]["parameters"] == 5_000_000
+    assert records[-2]["parameters"] == 50_000_000
+
+
+def test_hub_discovery_can_return_no_eligible_models(monkeypatch):
+    monkeypatch.setattr(catalog, "listing_pages", lambda *_args, **_kwargs:
+                        iter([[{"id": "org/model-27B", "tags": 123}]]))
+    assert list(catalog.hf_records(1, pytest.fail)) == []
+
+
+def test_refresh_prunes_oversized_cached_and_analyzed_models(client, monkeypatch):
+    catalog.save({"id": "org/old", "source": "Hugging Face", "parameters": 51_000_000})
+    monkeypatch.setattr(catalog, "timm_names", lambda: ["too_large", "small_enough"])
+    monkeypatch.setattr(catalog, "analyze_config", lambda config: {
+        "error": "This model exceeds the 15M parameter analysis limit.", "skipped": True,
+        "parameters": 60_000_000 if json.loads(config)["architecture"] == "too_large" else 25_000_000,
+    })
+    assert catalog.refresh(sources=("timm",))["errors"] == []
+    entries = client.get("/api/models/export").json()
+    assert [(entry["id"], entry["parameters"]) for entry in entries] == [("timm/small_enough", 25_000_000)]
+
+
+def test_refresh_rejects_untagged_causal_language_model_before_analysis(client, monkeypatch):
+    monkeypatch.setattr(catalog, "hf_page", lambda *_: ([
+        {"id": "org/untagged", "library_name": "transformers", "sha": "a" * 40},
+    ], None))
+    monkeypatch.setattr(catalog, "hf_json", lambda _: {"model_type": "llama", "architectures": ["LlamaForCausalLM"]})
+    monkeypatch.setattr(catalog, "analyze_config", lambda _: pytest.fail("Must not analyze this LLM"))
+    assert catalog.refresh(sources=("hf",))["errors"] == []
+    assert client.get("/api/models/export").json() == []
+
+
+def test_import_cannot_add_filtered_models_back(client, monkeypatch):
+    monkeypatch.setattr(catalog, "hf_json", lambda _: {"pipeline_tag": "text-generation"})
+    result = client.post("/api/import", json={"link": "org/excluded"}).json()
+    assert result["imported"] == []
+    assert result["errors"] == [{"id": "org/excluded", "error": "This model is outside the catalog scope."}]
+    assert client.get("/api/models/org/excluded").status_code == 404
+
+
 @pytest.mark.parametrize("targeted_only", [False, True])
 def test_hub_discovery_stops_at_global_limit(monkeypatch, targeted_only):
     queries = []

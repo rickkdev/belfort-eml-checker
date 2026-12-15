@@ -3,7 +3,7 @@
 import json
 import sys
 
-from belfort_eml_checker.catalog_transformers import OutsideBounds, transformer_model
+from belfort_eml_checker.catalog_transformers import OutsideBounds, ParameterLimit, transformer_model
 
 try:
     import resource
@@ -43,8 +43,9 @@ def torchaudio_model(architecture, torch):
     if architecture == "wav2letter":
         with torch.device("meta"):
             probe = torchaudio.models.Wav2Letter()
-        if sum(p.numel() for p in probe.parameters()) > MAX_PARAMETERS:
-            raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+        parameters = sum(p.numel() for p in probe.parameters())
+        if parameters > MAX_PARAMETERS:
+            raise ParameterLimit(parameters)
         model = torchaudio.models.Wav2Letter()
         shape = (1, 1, 4096)
     elif architecture == "conv_tasnet_base":
@@ -87,7 +88,7 @@ def analyze(config: dict) -> dict:
     model.eval()
     parameters = sum(p.numel() for p in model.parameters())
     if parameters > MAX_PARAMETERS:
-        raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+        raise ParameterLimit(parameters)
     report = check_model(model, sample, local_compile=False).to_dict()
     # Repeated operations share a rule; keep evidence readable and bounded.
     unique = {}
@@ -138,8 +139,9 @@ def installed_model(config, source, torch):
             # RegNet needs concrete configuration tensors, but its weights can
             # still be meta tensors when the device is passed explicitly.
             probe = timm.create_model(architecture, pretrained=False, num_classes=classes, device="meta")
-        if sum(p.numel() for p in probe.parameters()) > MAX_PARAMETERS:
-            raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+        parameters = sum(p.numel() for p in probe.parameters())
+        if parameters > MAX_PARAMETERS:
+            raise ParameterLimit(parameters)
         del probe
         torch.manual_seed(0)
         model = timm.create_model(architecture, pretrained=False, num_classes=classes)
@@ -163,6 +165,8 @@ if __name__ == "__main__":
             if config.get("source") == "transformers":
                 limit_transformers_memory()
             result = analyze(config)
+    except ParameterLimit as exc:
+        result = {"error": str(exc), "skipped": True, "parameters": exc.parameters}
     except OutsideBounds as exc:
         result = {"error": str(exc), "skipped": True}
     except MemoryError:
