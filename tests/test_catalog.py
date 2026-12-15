@@ -108,6 +108,7 @@ def test_static_export_includes_frontend_and_public_reports(client, tmp_path, mo
     assert f"Exported 1 catalog entries to {output}" in capsys.readouterr().out
     html = (output / "index.html").read_text(encoding="utf-8")
     assert "<body data-static-catalog>" in html
+    assert '<h2 id="catalog-heading">Quick static preview before you compile.</h2>' in html
     assert client.get("/").text.replace("<body>", "<body data-static-catalog>", 1) == html
     static = output / "static"
     for asset in catalog.WEB.iterdir():
