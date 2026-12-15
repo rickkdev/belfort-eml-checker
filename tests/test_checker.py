@@ -71,6 +71,18 @@ def test_stock_resnet18(belfort):
     assert not report.local_compile.mismatches
 
 
+def test_standard_cifar_resnet20_not_belforts_model(belfort):
+    scope = runpy.run_path(str(EXAMPLES / "cifar_resnet20.py"))
+    report = check_model(scope["model"], scope["example_input"], local_compile=True)
+    assert report.verdict == "needs-approximation"
+    approximations = [op for op in report.operations if op.status == "needs-approximation"]
+    assert len(approximations) == 19
+    assert {op.op for op in approximations} == {"aten.relu.default"}
+    assert not any(op.status in {"unknown", "unsupported"} for op in report.operations)
+    assert report.local_compile.status == "accepted"
+    assert not report.local_compile.mismatches
+
+
 class Chain(nn.Module):
     def forward(self, x):
         return x.mean((2, 3)).softmax(1)

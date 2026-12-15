@@ -83,15 +83,18 @@ and presenting that as a CKKS level count.
   depth and bootstrapping are not measured locally. Accuracy notes are
   qualitative; validate changes on real held-out inputs.
 - Belfort's [catalog ResNet-20](https://eml.belfortlabs.com/docs/sdk/provider#catalog-models)
-  is implemented directly against its encryption library. No corresponding
-  PyTorch model was found in the v0.3.0 examples repository or SDK. It cannot
-  be checked locally with the supplied sources; no substitute is claimed to
-  be Belfort's model.
+  is implemented directly against its encryption library. No graph, weights,
+  or configuration sufficient to reproduce it exactly were found in the
+  public [eml-examples](https://github.com/belfortlabs/eml-examples) branch or
+  release tags, the SDK, or the docs. Belfort documents that catalog
+  artifacts exclude server code and weights. The reported ~29 ms encrypted
+  latency was not verified and does not apply to the local fixture.
 
 ## Tests
 
 Run the bundled tests, including both published MNIST models (MLP and LoLA),
-stock torchvision ResNet-18, and the example tabular fraud MLP:
+stock torchvision ResNet-18, the example tabular fraud MLP, and a standard
+CIFAR ResNet-20:
 
 ```sh
 uv pip install --torch-backend=cpu -e '.[compile,test]'
@@ -104,5 +107,13 @@ The MNIST tests load trusted pickled models from that checkout. They skip
 when it is missing; compiler comparison tests skip without the optional SDK.
 The fraud model has untrained weights and is a compatibility fixture, not a
 fraud detector.
+
+`examples/cifar_resnet20.py` is a **standard CIFAR ResNet-20, NOT Belfort's own
+model**. It uses untrained weights, follows [He et al. (2016), §4.2](https://arxiv.org/abs/1512.03385)
+with three basic blocks at each of 16, 32, and 64 channels, and uses option-B
+projection shortcuts at the two stage transitions. It returns logits after
+global average pooling. The checker flags 19 ReLUs as needing approximation,
+and the local SDK accepts the graph for MLIR export; this does not establish
+encrypted compatibility or latency.
 
 MIT licensed; not affiliated with Belfort.
