@@ -120,9 +120,10 @@ MIT licensed; not affiliated with Belfort.
 
 ## Model atlas website
 
-A searchable, locally analyzed catalog of small Hugging Face models. It reads
-public Hub metadata, constructs a bounded set of **timm image architectures with
-random weights**, and runs this library's static checker. It does not download
+A searchable catalog of Hugging Face and torchvision architectures, plus two
+clearly labeled **untrained local fixtures** for tabular and 1D sensor inputs.
+It constructs bounded, installed architectures with **random weights** and
+runs this library's static checker. It does not download
 weights, execute Hub code, call Belfort, or claim encrypted compatibility.
 
 ```sh
@@ -132,15 +133,26 @@ uv venv --python 3.12 && uv pip install --torch-backend=cpu -e '.[web,test]'
 ```
 
 Open `http://localhost:8000`. Search by name/architecture, filter by static verdict
-and parameter count, inspect source-backed operation reports, and export the
+and parameter count, source and input type, inspect operation reports, and export the
 visible shortlist as JSON. Paste a Hugging Face model root link, a collection
-link, or a `/models?search=…` listing URL. Listings are scoped to timm and imports
-are capped at 12 models. Refresh discovers up to 20 small-model repositories.
-Other architectures can be saved as **not analyzed**, never as compatible.
+link, or a `/models?search=…` listing URL. Listings preserve library, author, task
+and sort filters, following at most two pages of eight results. Collections
+remain capped at 12 models. Non-timm Hub models remain metadata-only and
+**not analyzed**, never assumed compatible.
 
-Analysis is limited to named, installed timm architectures with ≤15M parameters,
+Refresh discovers up to 160 Hub entries across 14 timm-family searches, from
+any author, with the same two-page bound. It also checks 24 torchvision
+architectures and two local fixtures: a tabular MLP and a 1D sensor CNN.
+The fixtures are not pretrained fraud detectors or time-series predictors.
+Discovery is a bounded sample, not an exhaustive Hub index. Failed searches
+are reported without removing saved entries or preventing local sources.
+
+Image analysis is limited to named, installed timm/torchvision architectures with ≤15M parameters,
 ≤2,000 classes, fixed RGB inputs ≤256×256, and 75 seconds per architecture in a
-separate process. Reports use config metadata at an immutable Hub revision.
+separate process. Local fixtures use fixed numeric-feature and sensor inputs.
+Reports record immutable Hub revisions and installed implementation versions
+(or a fixture source hash). EML is not image-only; graph operations determine
+compatibility, not input modality.
 The catalog stores its data in `.work/catalog.sqlite3`; set `CATALOG_DB` to keep
 it outside a deployment directory. No shared/private credentials are required.
 The server binds to loopback by default. For an authenticated hosting proxy,
@@ -152,7 +164,5 @@ equivalence, local MLIR compilation, packing, CKKS depth, encrypted performance,
 and bootstrapping are **not verified**. A fixed architecture can have several
 weight variants; each repository keeps its own metadata and revision.
 
-Other useful catalogs: [timm](https://huggingface.co/docs/timm),
-[torchvision](https://pytorch.org/vision/stable/models.html), and the
-[ONNX Model Zoo](https://github.com/onnx/models). They are linked as next sources,
-not presented as already-ingested adapters.
+Source documentation: [timm](https://huggingface.co/docs/timm) and
+[torchvision](https://pytorch.org/vision/stable/models.html).

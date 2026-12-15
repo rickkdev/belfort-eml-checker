@@ -19,11 +19,18 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from belfort_eml_checker.catalog_worker import TORCHVISION_ARCHITECTURES
+
 WEB = Path(__file__).with_name("catalog_web")
 DB = Path(os.environ.get("CATALOG_DB", ".work/catalog.sqlite3"))
 LOCK = threading.Lock()
 SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$")
-SEED_SEARCHES = ("repvgg_a0", "repvgg_a1", "resnet18", "resnet10t", "mobilenetv3_small", "efficientnet_b0", "regnetx_002", "ghostnet_050", "mobilevit_xxs", "mnasnet_050")
+SEED_SEARCHES = ("repvgg_a0", "repvgg_a1", "resnet18", "resnet10t", "mobilenetv3", "mobilenetv2",
+                 "efficientnet_b0", "efficientnet_b1", "regnetx", "regnety", "ghostnet", "mnasnet",
+                 "mobilevit_xxs", "rexnet")
+DISCOVERY_PAGES = 2
+PAGE_SIZE = 8
+DISCOVERY_LIMIT = 160
 
 
 def now():
@@ -47,7 +54,7 @@ def save(record):
         conn.execute("INSERT OR REPLACE INTO models VALUES (?, ?)", (record["id"], json.dumps(record)))
 
 
-def hf_json(path: str, params=None):
+def hf_page(path: str, params=None):
     # Renames may redirect, but no request may leave the fixed HTTPS host.
     url = "https://huggingface.co/" + path
     with httpx.Client(timeout=20, follow_redirects=False) as client:
@@ -67,8 +74,31 @@ def hf_json(path: str, params=None):
                     data.extend(chunk)
                     if len(data) > 2_000_000:
                         raise ValueError("Hugging Face response exceeded the 2MB limit.")
-                return json.loads(data)
+                return json.loads(data), response.links.get("next", {}).get("url")
     raise ValueError("Too many Hugging Face redirects.")
+
+
+def hf_json(path: str, params=None):
+    return hf_page(path, params)[0]
+
+
+def model_listing(params, *, pages=DISCOVERY_PAGES):
+    """Follow only bounded, same-host model-listing cursors, never arbitrary URLs."""
+    path, ids, seen = "api/models", [], set()
+    for _ in range(pages):
+        data, next_url = hf_page(path, params)
+        if not isinstance(data, list):
+            raise ValueError("Expected a public model listing.")
+        ids.extend(m["id"] for m in data[:PAGE_SIZE] if isinstance(m, dict) and SLUG.fullmatch(m.get("id", "")))
+        if not next_url or next_url in seen:
+            break
+        parsed = urlparse(next_url)
+        if (parsed.scheme != "https" or parsed.netloc != "huggingface.co"
+                or parsed.path != "/api/models" or parsed.fragment):
+            raise ValueError("Refused a pagination link outside the Hugging Face model listing.")
+        seen.add(next_url)
+        path, params = "api/models?" + parsed.query, None
+    return list(dict.fromkeys(ids))
 
 
 def parse_link(link: str):
@@ -82,12 +112,14 @@ def parse_link(link: str):
     if path == "models":
         query = parse_qs(parsed.query)
         if (set(query) - {"search", "author", "sort", "filter", "library", "pipeline_tag"}
-                or any(len(values) != 1 for values in query.values())
-                or query.get("filter", ["timm"])[0] != "timm"
-                or query.get("library", ["timm"])[0] != "timm"
-                or query.get("pipeline_tag", ["image-classification"])[0] != "image-classification"):
-            raise ValueError("This first adapter supports timm image listings; remove unsupported filters.")
-        fields = {key: values[0][:100] for key, values in query.items() if key in {"search", "author", "sort", "pipeline_tag"}}
+                or any(len(values) != 1 or len(values[0]) > 100 for values in query.values())):
+            raise ValueError("Remove unsupported or repeated listing filters.")
+        fields = {key: values[0] for key, values in query.items()}
+        if "library" in fields:
+            library = fields.pop("library")
+            if "filter" in fields and fields["filter"] != library:
+                raise ValueError("Use one library filter.")
+            fields["filter"] = library
         if "sort" in fields:
             fields["sort"] = {"created": "createdAt", "modified": "lastModified", "trending": "trendingScore"}.get(fields["sort"], fields["sort"])
         if fields.get("sort", "downloads") not in {"downloads", "likes", "trending", "trendingScore", "lastModified", "createdAt"}:
@@ -107,14 +139,12 @@ def resolve_link(link):
     if kind == "model":
         return [value]
     if kind == "listing":
-        # Listings are intentionally scoped to timm: a safe, reproducible first adapter.
-        data = hf_json("api/models", {"filter": "timm", "sort": "downloads", "direction": -1, "limit": 12, **value})
-        return [m["id"] for m in data if SLUG.fullmatch(m.get("id", ""))][:12]
+        return model_listing({"sort": "downloads", "direction": -1, "limit": PAGE_SIZE, **value})
     data = hf_json("api/collections/" + value)
     return [m["id"] for m in data.get("items", []) if m.get("type") == "model" and SLUG.fullmatch(m.get("id", ""))][:12]
 
 
-@lru_cache(maxsize=100)
+@lru_cache(maxsize=256)
 def analyze_config(serialized: str):
     process = subprocess.run(
         [sys.executable, "-m", "belfort_eml_checker.catalog_worker"],
@@ -138,7 +168,7 @@ def inspect_model(model_id):
               "license": (info.get("cardData") or {}).get("license", "not listed"),
               "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed"}
     if info.get("library_name") != "timm":
-        record["note"] = "Metadata imported. Only timm image architectures can be analyzed in this first version."
+        record["note"] = "Metadata only. This Hub library has no local architecture adapter; compatibility is unverified."
     elif not re.fullmatch(r"[a-f0-9]{40}", info.get("sha", "")):
         record["note"] = "No immutable model revision was available."
     else:
@@ -178,12 +208,52 @@ def ingest(ids):
     return {"imported": imported, "errors": errors, "checked_at": now()}
 
 
+def local_records():
+    """Installed torchvision architectures plus two explicitly untrained fixtures."""
+    configs = [("torchvision", name) for name in TORCHVISION_ARCHITECTURES]
+    configs += [("reference", name) for name in ("tabular_mlp", "sensor_cnn1d")]
+    imported, errors = [], []
+    for source, name in configs:
+        reference = source == "reference"
+        record = {"id": source + "/" + name, "architecture": name,
+                  "source": "Local reference" if reference else "torchvision",
+                  "task": {"tabular_mlp": "tabular", "sensor_cnn1d": "time-series"}.get(name, "image-classification"),
+                  "url": "https://github.com/rickkdev/belfort-eml-checker" if reference else
+                         "https://pytorch.org/vision/stable/models/generated/" + name + ".html",
+                  "license": "MIT" if reference else "BSD-3-Clause", "checked_at": now(),
+                  "verdict": "not-analyzed", "downloads": None}
+        if reference:
+            record["note"] = "Untrained local compatibility fixture, not a pretrained task model. Static graph only; no accuracy, MLIR compilation, or encrypted execution validated."
+        try:
+            result = analyze_config(json.dumps({"source": source, "architecture": name}, sort_keys=True))
+            if "error" in result:
+                record["note"] = result["error"]
+            else:
+                record.update(result)
+                record["revision"] = result["implementation"]
+                record["verdict"] = result["report"]["verdict"]
+        except (subprocess.TimeoutExpired, ValueError):
+            record["note"] = "Local analysis did not finish; this architecture remains unverified."
+        save(record)
+        imported.append(record)
+    return {"imported": imported, "errors": errors, "checked_at": now()}
+
+
 def refresh():
+    result = local_records()
     ids = []
     for search in SEED_SEARCHES:
-        data = hf_json("api/models", {"filter": "timm", "author": "timm", "search": search, "sort": "downloads", "direction": -1, "limit": 2})
-        ids.extend(m["id"] for m in data)
-    return ingest(ids)
+        try:
+            ids.extend(model_listing({"filter": "timm", "search": search, "sort": "downloads",
+                                      "direction": -1, "limit": PAGE_SIZE}))
+        except (httpx.HTTPError, ValueError):
+            result["errors"].append({"id": "Hugging Face / " + search,
+                                     "error": "Discovery failed; saved entries and local sources remain available."})
+    remote = ingest(list(dict.fromkeys(ids))[:DISCOVERY_LIMIT])
+    result["imported"].extend(remote["imported"])
+    result["errors"].extend(remote["errors"])
+    result["checked_at"] = now()
+    return result
 
 
 app = FastAPI(title="EML model atlas", docs_url=None, redoc_url=None)
