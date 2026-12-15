@@ -151,6 +151,19 @@ For a synchronous run, use `.venv/bin/belfort-model-catalog --refresh`.
 For a smaller run, add `--sources hf onnx timm --max-hf 150 --max-timm 10`;
 add `--force` to rerun unchanged analyses.
 
+To publish the saved catalog without a Python server, export a read-only snapshot:
+
+```sh
+.venv/bin/belfort-model-catalog --refresh
+.venv/bin/belfort-model-catalog --export-static .work/model-atlas
+.venv/bin/python -m http.server 8000 --bind 127.0.0.1 --directory .work/model-atlas
+```
+
+Preview at <http://127.0.0.1:8000> and deploy `.work/model-atlas` as the root
+of a static Vercel project (no build command). Search, filters, reports and JSON
+shortlist export work on the hosted snapshot. Refresh and Hugging Face link
+checks require the local Python server; re-export and redeploy to publish updates.
+
 Image analysis is limited to named, installed timm/torchvision architectures with ≤15M parameters,
 ≤2,000 classes, fixed RGB inputs ≤256×256, and 75 seconds per architecture in a
 separate process. Local fixtures use fixed numeric-feature and sensor inputs.

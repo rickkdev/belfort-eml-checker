@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -715,13 +716,34 @@ def refresh_models(force: bool = False):
     return initial
 
 
-@app.get("/")
-def index():
+def catalog_html():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     for name in ("app.js", "style.css"):
         version = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:12]
         html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
-    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+    return html
+
+
+@app.get("/")
+def index():
+    return HTMLResponse(catalog_html(), headers={"Cache-Control": "no-cache"})
+
+
+def export_static(output: Path):
+    models = select_models("", "all", "all", "all", "all", "downloads")
+    if not models:
+        raise ValueError("The catalog is empty. Run --refresh before exporting.")
+    html = catalog_html().replace("<body>", "<body data-static-catalog>", 1)
+    static = output / "static"
+    static.mkdir(parents=True, exist_ok=True)
+    for asset in WEB.iterdir():
+        if asset.is_file() and asset.name != "index.html":
+            shutil.copyfile(asset, static / asset.name)
+    (static / "catalog.json").write_text(
+        json.dumps(models, ensure_ascii=False, separators=(",", ":")), encoding="utf-8",
+    )
+    (output / "index.html").write_text(html, encoding="utf-8")
+    return len(models)
 
 
 app.mount("/static", StaticFiles(directory=WEB), name="static")
@@ -729,7 +751,10 @@ app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--refresh", action="store_true", help="Scrape and check the catalog, then exit")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refresh", action="store_true", help="Scrape and check the catalog, then exit")
+    mode.add_argument("--export-static", type=Path, metavar="DIRECTORY",
+                      help="Export the saved catalog as a read-only static site, then exit")
     parser.add_argument("--sources", choices=SOURCES, nargs="+", default=SOURCES,
                         help="Refresh only these sources (default: all)")
     parser.add_argument("--max-hf", type=int, default=MAX_HF, help="Maximum Hugging Face entries")
@@ -744,6 +769,12 @@ def main():
         result = refresh(sources=tuple(dict.fromkeys(args.sources)), max_hf=args.max_hf,
                          max_timm=args.max_timm, force=args.force)
         print(json.dumps(result))
+    elif args.export_static is not None:
+        try:
+            count = export_static(args.export_static)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"Exported {count} catalog entries to {args.export_static}")
     else:
         import uvicorn
         uvicorn.run(app, host=args.host, port=args.port)
