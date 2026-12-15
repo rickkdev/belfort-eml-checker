@@ -133,6 +133,13 @@ def test_non_image_listing_is_preserved_without_timm_filter(monkeypatch):
     assert calls[0]["filter"] == "transformers"
 
 
+def test_library_and_tag_listing_filters_are_combined(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link("https://huggingface.co/models?library=timm&filter=license:mit")
+    assert calls[0]["filter"] == ["license:mit", "timm"]
+
+
 def test_invalid_link_and_busy_import(client):
     assert client.post("/api/import", json={"link": "https://localhost/a/b"}).status_code == 400
     with catalog.LOCK:
