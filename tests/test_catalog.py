@@ -218,6 +218,37 @@ setImmediate(async () => {
   assert.match(get('#catalog').innerHTML, /Test accuracy on real inputs/);
   await vm.runInContext("details('timm/gelu','timm')", context);
   assert.match(get('#detail-content').innerHTML, /<p class="detail-approximation">Encrypted math/);
+
+  const links = [
+    ['Hugging Face', 'https://huggingface.co/org/model?one=1&two=2'],
+    ['timm', 'https://timm.fast.ai/'],
+    ['torchvision', 'https://pytorch.org/vision/stable/models/resnet.html'],
+    ['torchaudio', 'https://docs.pytorch.org/audio/stable/models/wav2vec2.html'],
+    ['ONNX Model Zoo', 'https://github.com/onnx/models/blob/main/model.onnx'],
+    ['Local reference', 'https://github.com/rickkdev/belfort-eml-checker']
+  ];
+  get('#source').value='all';
+  const fixtures = links.map(([source, url], i) => ({id: 'logo/'+i, source, url}));
+  fixtures.push({id: 'logo/offline', source: 'Local reference'},
+                {id: 'logo/invalid', source: 'Local reference', url: 'javascript:void(0)'});
+  await vm.runInContext(`catalogSnapshot().then(models => {
+    models.splice(0, models.length, ...${JSON.stringify(fixtures)});
+    return load();
+  })`, context);
+  const cards = [...get('#catalog').innerHTML.matchAll(/<article class="model-card">(.*?)<\/article>/gs)];
+  assert.equal(cards.length, fixtures.length);
+  const marks = new Set();
+  for (const [i, [source, url]] of links.entries()) {
+    const card = cards[i][1];
+    assert.ok(card.startsWith('<div class="card-top"><span class="card-source"><a class="provider-icon" ' +
+      `href="${url.replaceAll('&', '&amp;')}" target="_blank" rel="noopener" aria-label="View on ${source}" title="View on ${source}">`), source);
+    marks.add(card.match(/<svg[^>]+aria-hidden="true"[^>]*>[\s\S]*?<\/svg>/)[0]);
+  }
+  assert.equal(marks.size, links.length);
+  for (const [, card] of cards.slice(links.length)) {
+    assert.match(card, /<span class="provider-icon"><svg/);
+    assert.doesNotMatch(card, /<a class="provider-icon"/);
+  }
 });
 """
     subprocess.run([node, "-e", script, str(tmp_path)], check=True, capture_output=True, text=True)
