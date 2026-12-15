@@ -76,12 +76,21 @@ def input_type(task):
     return "other"
 
 
+ONNX_VISION_PREFIXES = ("onnx/vision/", "onnx/validated/vision/")
+
+
+def model_input_type(record):
+    if record.get("source") == "ONNX Model Zoo" and record["id"].startswith(ONNX_VISION_PREFIXES):
+        return "image"
+    return input_type(record.get("task"))
+
+
 FIELDS = {"model_id": "TEXT", "source": "TEXT", "input_type": "TEXT", "verdict": "TEXT",
           "parameters": "INTEGER", "downloads": "INTEGER", "checked_at": "TEXT", "search_text": "TEXT"}
 
 
 def indexed_values(record):
-    return (record["id"], record.get("source"), input_type(record.get("task")), record.get("verdict"),
+    return (record["id"], record.get("source"), model_input_type(record), record.get("verdict"),
             record.get("parameters"), record.get("downloads"), record.get("checked_at"),
             " ".join(str(record.get(key) or "") for key in ("id", "name", "architecture", "task")).casefold())
 
@@ -98,6 +107,10 @@ def connect():
                 conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models_model_id'").fetchone():
                     migrate(conn)
+            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+                conn.execute("UPDATE models SET input_type='image' WHERE source='ONNX Model Zoo' "
+                             "AND (model_id GLOB ? OR model_id GLOB ?)", tuple(p + "*" for p in ONNX_VISION_PREFIXES))
+                conn.execute("PRAGMA user_version=1")
         with conn:
             yield conn
     finally:
@@ -117,7 +130,7 @@ def migrate(conn):
 
 def public_record(record, *, full=False):
     model = {**record}
-    model["input_type"] = input_type(model.get("task"))
+    model["input_type"] = model_input_type(model)
     model.pop("_analysis_key", None)
     if not full and model.get("report"):
         model["report"] = {key: value for key, value in model["report"].items() if key != "operations"}
