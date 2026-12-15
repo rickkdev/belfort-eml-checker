@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "belfort-eml-checker"
+version = "0.1.0"
+description = "Local PyTorch compatibility checks for Belfort EML"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["torch>=2.13,<2.14"]
+
+[project.optional-dependencies]
+compile = ["belfort-ml==0.3.0"]
+test = ["pytest>=8", "torchvision>=0.28,<0.29"]
+
+[project.scripts]
+belfort-eml-checker = "belfort_eml_checker.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["belfort_eml_checker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
