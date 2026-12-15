@@ -4,9 +4,9 @@
 :is(.catalog-tools,.source-filters) label select{
   -webkit-appearance:none;
   appearance:none;
-  padding-right:28px;
+  padding-right:40px;
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%2367736d' stroke-width='1.25' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-position:right 11px center;
+  background-position:right 14px center;
   background-repeat:no-repeat;
   background-size:10px 6px;
 }
