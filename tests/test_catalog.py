@@ -328,6 +328,21 @@ def test_regnet_falls_back_when_constructor_needs_tensor_values():
     assert result["report"]["operations"]
 
 
+def test_large_regnet_is_rejected_without_allocating_real_parameters(monkeypatch):
+    import torch
+    from belfort_eml_checker.catalog_worker import OutsideBounds, analyze
+
+    parameter = torch.nn.Parameter.__new__
+
+    def require_meta(cls, data=None, requires_grad=True):
+        assert data is None or data.is_meta, "Oversized models must not allocate real weights"
+        return parameter(cls, data, requires_grad)
+
+    monkeypatch.setattr(torch.nn.Parameter, "__new__", require_meta)
+    with pytest.raises(OutsideBounds, match="15M parameter"):
+        analyze({"architecture": "regnety_320"})
+
+
 @pytest.mark.parametrize("config", [
     {"architecture": "remote_custom_code"},
     {"architecture": "resnet18", "num_classes": 10000000},
