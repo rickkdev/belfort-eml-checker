@@ -127,6 +127,13 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
         return unknown("Not an ATen op with a verified Belfort lowering.")
     op = target.name.split("::", 1)[1].removesuffix("_")
     secret = node in encrypted
+    if op == "dropout" and arg(node, "train", 2) is False:
+        return Rule(
+            "supported",
+            "Inference dropout is exactly the identity; no encrypted arithmetic is required.",
+            "https://pytorch.org/docs/stable/generated/torch.nn.Dropout.html; "
+            "torch.nn.Dropout.forward → torch.nn.functional.dropout(training=False)",
+        )
     if op in TRANSPOSED or (op == "convolution" and arg(node, "transposed", 6)):
         return transposed_convolution()
     if op in SOFTMAX:

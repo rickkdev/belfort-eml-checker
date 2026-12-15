@@ -117,3 +117,42 @@ and the local SDK accepts the graph for MLIR export; this does not establish
 encrypted compatibility or latency.
 
 MIT licensed; not affiliated with Belfort.
+
+## Model atlas website
+
+A searchable, locally analyzed catalog of small Hugging Face models. It reads
+public Hub metadata, constructs a bounded set of **timm image architectures with
+random weights**, and runs this library's static checker. It does not download
+weights, execute Hub code, call Belfort, or claim encrypted compatibility.
+
+```sh
+uv venv --python 3.12 && uv pip install --torch-backend=cpu -e '.[web,test]'
+.venv/bin/belfort-model-catalog --refresh
+.venv/bin/belfort-model-catalog --port 8000
+```
+
+Open `http://localhost:8000`. Search by name/architecture, filter by static verdict
+and parameter count, inspect source-backed operation reports, and export the
+visible shortlist as JSON. Paste a Hugging Face model root link, a collection
+link, or a `/models?search=…` listing URL. Listings are scoped to timm and imports
+are capped at 12 models. Refresh discovers up to 20 small-model repositories.
+Other architectures can be saved as **not analyzed**, never as compatible.
+
+Analysis is limited to named, installed timm architectures with ≤15M parameters,
+≤2,000 classes, fixed RGB inputs ≤256×256, and 75 seconds per architecture in a
+separate process. Reports use config metadata at an immutable Hub revision.
+The catalog stores its data in `.work/catalog.sqlite3`; set `CATALOG_DB` to keep
+it outside a deployment directory. No shared/private credentials are required.
+The server binds to loopback by default. For an authenticated hosting proxy,
+use `--host 0.0.0.0`; the catalog has shared edits, not per-user accounts.
+
+**Candidates** have no static unsupported or unknown operations. Approximation
+targets still need calibration and held-out accuracy validation. Trained-model
+equivalence, local MLIR compilation, packing, CKKS depth, encrypted performance,
+and bootstrapping are **not verified**. A fixed architecture can have several
+weight variants; each repository keeps its own metadata and revision.
+
+Other useful catalogs: [timm](https://huggingface.co/docs/timm),
+[torchvision](https://pytorch.org/vision/stable/models.html), and the
+[ONNX Model Zoo](https://github.com/onnx/models). They are linked as next sources,
+not presented as already-ingested adapters.
