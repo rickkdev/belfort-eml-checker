@@ -67,7 +67,8 @@ def now():
 def input_type(task):
     if task in {"image-classification", "zero-shot-image-classification", "object-detection",
                 "zero-shot-object-detection", "image-segmentation", "depth-estimation",
-                "image-feature-extraction", "image-to-image", "mask-generation", "keypoint-detection"}:
+                "image-feature-extraction", "image-to-image", "image-text-to-text",
+                "mask-generation", "keypoint-detection"}:
         return "image"
     if task in {"tabular", "tabular-classification", "tabular-regression"}:
         return "tabular"
@@ -107,10 +108,11 @@ def connect():
                 conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models_model_id'").fetchone():
                     migrate(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                 conn.execute("UPDATE models SET input_type='image' WHERE source='ONNX Model Zoo' "
                              "AND (model_id GLOB ? OR model_id GLOB ?)", tuple(p + "*" for p in ONNX_VISION_PREFIXES))
-                conn.execute("PRAGMA user_version=1")
+                conn.execute("UPDATE models SET input_type='image' WHERE json_extract(data, '$.task')='image-text-to-text'")
+                conn.execute("PRAGMA user_version=2")
         with conn:
             yield conn
     finally:

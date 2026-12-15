@@ -224,6 +224,7 @@ def test_conflicting_task_filters_are_rejected():
 
 @pytest.mark.parametrize("task,kind", [
     ("image-classification", "image"), ("object-detection", "image"),
+    ("image-text-to-text", "image"),
     ("tabular-classification", "tabular"), ("tabular-regression", "tabular"),
     ("time-series-forecasting", "time-series"), ("time-series", "time-series"),
     ("tabular", "tabular"), ("text-generation", "other"),
@@ -232,6 +233,25 @@ def test_hub_tasks_map_to_input_filters(client, task, kind):
     catalog.save({"id": "org/model", "task": task})
     model = client.get("/api/models").json()["models"][0]
     assert model["input_type"] == kind
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_multimodal_image_tasks_are_included_in_filtered_results_and_exports(client, existing):
+    record = {"id": "microsoft/Florence-2-base", "source": "Hugging Face",
+              "task": "image-text-to-text", "verdict": "not-analyzed"}
+    catalog.save(record)
+    catalog.save({"id": "org/text-only", "source": "Hugging Face", "task": "text-generation"})
+    if existing:
+        with catalog.connect() as conn:
+            conn.execute("UPDATE models SET input_type='other' WHERE model_id=?", (record["id"],))
+            conn.execute("PRAGMA user_version=1")
+    params = {"source": "Hugging Face", "input_type": "image"}
+    for endpoint in ("/api/models", "/api/models/export"):
+        result = client.get(endpoint, params=params).json()
+        models = result["models"] if isinstance(result, dict) else result
+        assert [m["id"] for m in models] == [record["id"]]
+        assert models[0]["input_type"] == "image"
+        assert models[0]["verdict"] == "not-analyzed"
 
 
 def test_invalid_link_and_busy_import(client):
