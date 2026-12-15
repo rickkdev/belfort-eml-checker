@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -332,7 +333,11 @@ def refresh_models():
 
 @app.get("/")
 def index():
-    return FileResponse(WEB / "index.html")
+    html = (WEB / "index.html").read_text()
+    for name in ("app.js", "style.css"):
+        version = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:12]
+        html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/static", StaticFiles(directory=WEB), name="static")
