@@ -747,7 +747,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
     if "hf-text-audio" in sources:
         with connect() as conn:
             transformers_pending = [record for (data,) in conn.execute(
-                "SELECT data FROM models WHERE source='Hugging Face' AND input_type IN ('audio', 'text')"
+                "SELECT data FROM models WHERE source='Hugging Face' AND input_type IN ('audio', 'text', 'other')"
             ) if hf_adapter((record := json.loads(data)).get("library_name"), record["task"]) == "transformers"]
     if transformers_pending:
         if track:

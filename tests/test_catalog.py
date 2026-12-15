@@ -789,6 +789,28 @@ def test_hub_batch_resumes_from_saved_rows_and_honors_deadline(client, monkeypat
     assert visited[2:] == [("org/words", 3)]
 
 
+def test_targeted_refresh_resumes_untagged_transformers(client, monkeypatch):
+    def records(*args, targeted_only=False):
+        if not targeted_only:
+            yield catalog.hf_record("org/untagged", {"library_name": "transformers", "sha": "a" * 40})
+            yield catalog.hf_record("org/other", {"library_name": "unknown", "sha": "b" * 40})
+
+    clock = [0]
+    monkeypatch.setattr(catalog, "hf_records", records)
+    monkeypatch.setattr(catalog, "HUB_ANALYSIS_SECONDS", 0)
+    monkeypatch.setattr(catalog, "monotonic", lambda: clock[0])
+    visited = []
+    monkeypatch.setattr(catalog, "hf_analysis", lambda record, *args, **kwargs:
+                        (visited.append(record["id"]) or False, False))
+    catalog.refresh(sources=("hf",))
+    assert not visited
+    assert catalog.model_input_type(catalog.find_record("org/untagged")) == "other"
+
+    monkeypatch.setattr(catalog, "HUB_ANALYSIS_SECONDS", 1)
+    catalog.refresh(sources=("hf-text-audio",))
+    assert visited == ["org/untagged"]
+
+
 def test_legacy_sqlite_data_is_migrated(client):
     record = {"id": "org/legacy", "source": "Hugging Face", "task": "image-classification",
               "verdict": "supported", "parameters": 100}
