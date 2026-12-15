@@ -18,7 +18,8 @@ function render() {
   $('#stat-candidates').textContent=models.filter(candidate).length;
   $('#stat-blocked').textContent=models.filter(m=>m.verdict==='unsupported').length;
   const query=$('#search').value.trim().toLowerCase(), size=$('#size').value;
-  const source=$('#source').value, task=$('#task').value;
+  // A cached page from before these filters existed must still load its catalog.
+  const source=$('#source')?.value ?? 'all', task=$('#task')?.value ?? 'all';
   visible=models.filter(m=>(`${m.id} ${m.architecture||''} ${m.task}`).toLowerCase().includes(query))
     .filter(m=>source==='all'||m.source===source)
     .filter(m=>task==='all'||m.input_type===task)
@@ -33,7 +34,7 @@ function render() {
   const latest=models.map(m=>m.checked_at).sort().at(-1);
   if(latest) $('#updated').textContent=`Last checked ${new Date(latest).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})} · Hugging Face, torchvision & local fixtures`;
 }
-function clearFilters(){filter='all';$('#search').value='';$('#size').value='all';$('#source').value='all';$('#task').value='all';syncTabs();render();}
+function clearFilters(){filter='all';$('#search').value='';$('#size').value='all';for(const id of ['#source','#task']){const select=$(id);if(select)select.value='all';}syncTabs();render();}
 function syncTabs(){document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));}
 async function load(){try{const response=await fetch('/api/models');if(!response.ok)throw Error('The catalog could not be loaded. Refresh the page to try again.');models=(await response.json()).models;$('#load-error').hidden=true;render();}catch(e){$('#load-error').hidden=false;$('#load-error').textContent=e.message;$('#catalog').setAttribute('aria-busy','false');}}
 async function runImport(link){
@@ -57,7 +58,7 @@ function details(id){
   $('#details').showModal();
 }
 $('#search').addEventListener('input',render);$('#size').addEventListener('change',render);$('#sort').addEventListener('change',render);
-$('#source').addEventListener('change',render);$('#task').addEventListener('change',render);
+$('#source')?.addEventListener('change',render);$('#task')?.addEventListener('change',render);
 document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filter=b.dataset.filter;if(filter==='unverified')$('#size').value='all';syncTabs();render();}));
 $('#import-form').addEventListener('submit',e=>{e.preventDefault();runImport($('#import-link').value.trim());});
 $('#refresh').addEventListener('click',()=>runImport(null));

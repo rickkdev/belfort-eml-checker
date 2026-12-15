@@ -1,5 +1,6 @@
 """Catalog boundary tests use public-metadata fixtures, never a network call."""
 
+import hashlib
 import json
 
 import pytest
@@ -17,6 +18,29 @@ from belfort_eml_checker import catalog
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "DB", tmp_path / "catalog.sqlite3")
     return TestClient(catalog.app)
+
+
+def test_catalog_html_revalidates_and_versions_changed_assets(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "WEB", tmp_path)
+    (tmp_path / "index.html").write_text(
+        '<link href="/static/style.css"><script src="/static/app.js" defer></script>'
+    )
+    (tmp_path / "app.js").write_text("first script")
+    (tmp_path / "style.css").write_text("first style")
+
+    first = client.get("/")
+    assert first.headers["cache-control"] == "no-cache"
+    script_url = "/static/app.js?v=" + hashlib.sha256(b"first script").hexdigest()[:12]
+    style_url = "/static/style.css?v=" + hashlib.sha256(b"first style").hexdigest()[:12]
+    assert script_url in first.text
+    assert style_url in first.text
+
+    (tmp_path / "app.js").write_text("updated script")
+    second = client.get("/")
+    assert second.headers["cache-control"] == "no-cache"
+    assert script_url not in second.text
+    assert style_url in second.text
+    assert "/static/app.js?v=" + hashlib.sha256(b"updated script").hexdigest()[:12] in second.text
 
 
 @pytest.mark.parametrize("link,expected", [
