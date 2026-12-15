@@ -1,6 +1,12 @@
 """Catalog boundary tests use public-metadata fixtures, never a network call."""
 
+import hashlib
+from html.parser import HTMLParser
 import json
+import shutil
+import sqlite3
+import subprocess
+import threading
 
 import pytest
 
@@ -8,6 +14,7 @@ pytest.importorskip("fastapi", reason="Catalog tests require the web extra")
 pytest.importorskip("httpx", reason="Catalog tests require the web extra")
 pytest.importorskip("timm", reason="Catalog tests require the web extra")
 
+import httpx
 from fastapi.testclient import TestClient
 
 from belfort_eml_checker import catalog
@@ -16,7 +23,66 @@ from belfort_eml_checker import catalog
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "DB", tmp_path / "catalog.sqlite3")
+    monkeypatch.setattr(catalog, "STATUS", {})
     return TestClient(catalog.app)
+
+
+def test_catalog_html_revalidates_and_versions_changed_assets(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "WEB", tmp_path)
+    (tmp_path / "index.html").write_text(
+        '<link href="/static/style.css"><script src="/static/app.js" defer></script>'
+    )
+    (tmp_path / "app.js").write_text("first script")
+    (tmp_path / "style.css").write_text("first style")
+
+    first = client.get("/")
+    assert first.headers["cache-control"] == "no-cache"
+    script_url = "/static/app.js?v=" + hashlib.sha256(b"first script").hexdigest()[:12]
+    style_url = "/static/style.css?v=" + hashlib.sha256(b"first style").hexdigest()[:12]
+    assert script_url in first.text
+    assert style_url in first.text
+
+    (tmp_path / "app.js").write_text("updated script")
+    second = client.get("/")
+    assert second.headers["cache-control"] == "no-cache"
+    assert script_url not in second.text
+    assert style_url in second.text
+    assert "/static/app.js?v=" + hashlib.sha256(b"updated script").hexdigest()[:12] in second.text
+
+
+def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeypatch):
+    read_text = catalog.Path.read_text
+
+    def legacy_read_text(path, encoding=None, **kwargs):
+        return read_text(path, encoding=encoding or "cp932", **kwargs)
+
+    monkeypatch.setattr(catalog.Path, "read_text", legacy_read_text)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "↻ Refresh catalog" in response.text
+
+
+def test_refresh_feedback_is_not_hidden_by_a_closed_disclosure(client):
+    class FeedbackVisibility(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.disclosures = []
+            self.feedback_visible = False
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "details":
+                self.disclosures.append("open" in attrs)
+            if attrs.get("id") == "import-feedback":
+                self.feedback_visible = all(self.disclosures)
+
+        def handle_endtag(self, tag):
+            if tag == "details":
+                self.disclosures.pop()
+
+    page = FeedbackVisibility()
+    page.feed(client.get("/").text)
+    assert page.feedback_visible, "Refresh progress and failures must be visible without opening Import"
 
 
 @pytest.mark.parametrize("link,expected", [
@@ -40,13 +106,15 @@ def test_rejects_untrusted_or_non_root_links(link):
         catalog.parse_link(link)
 
 
-def test_import_non_timm_is_never_marked_compatible(client, monkeypatch):
+@pytest.mark.parametrize("library_name", ["transformers", "tabpfn", "chronos-forecasting"])
+def test_import_non_timm_is_never_marked_compatible(client, monkeypatch, library_name):
     monkeypatch.setattr(catalog, "hf_json", lambda *args: {
-        "library_name": "transformers", "sha": "a" * 40, "downloads": 19,
+        "library_name": library_name, "sha": "a" * 40, "downloads": 19,
     })
     monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Must not construct remote models"))
     response = client.post("/api/import", json={"link": "https://huggingface.co/org/tiny"})
     model = response.json()["imported"][0]
+    assert model["library_name"] == library_name
     assert model["verdict"] == "not-analyzed"
     assert "report" not in model
     assert client.get("/api/models").json()["models"] == [model]
@@ -94,11 +162,11 @@ def test_listing_and_collection_are_bounded(monkeypatch):
     def metadata(path, params=None):
         calls.append((path, params))
         items = [{"id": f"org/model{i}", "type": "model"} for i in range(20)]
-        return {"items": items + [{"id": "../bad", "type": "model"}]} if "collections" in path else items
+        return {"items": items + [{"id": "../bad", "type": "model"}]}
 
     monkeypatch.setattr(catalog, "hf_json", metadata)
-    assert len(catalog.resolve_link("https://huggingface.co/models?search=tiny")) == 12
-    assert calls[-1][1]["filter"] == "timm"
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: ([{"id": f"org/model{i}"} for i in range(20)], None))
+    assert len(catalog.resolve_link("https://huggingface.co/models?search=tiny")) == catalog.PAGE_SIZE
     assert len(catalog.resolve_link("https://huggingface.co/collections/org/tiny-123")) == 12
 
 
@@ -106,8 +174,8 @@ def test_listing_preserves_author_filter(monkeypatch):
     calls = []
     def metadata(path, params=None):
         calls.append(params)
-        return []
-    monkeypatch.setattr(catalog, "hf_json", metadata)
+        return [], None
+    monkeypatch.setattr(catalog, "hf_page", metadata)
     catalog.resolve_link("https://huggingface.co/models?author=alice&search=resnet18&sort=likes")
     assert calls[0]["author"] == "alice"
     assert calls[0]["sort"] == "likes"
@@ -115,7 +183,7 @@ def test_listing_preserves_author_filter(monkeypatch):
 
 def test_listing_preserves_image_classification_task(monkeypatch):
     calls = []
-    monkeypatch.setattr(catalog, "hf_json", lambda path, params: calls.append(params) or [])
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
     catalog.resolve_link("https://huggingface.co/models?pipeline_tag=image-classification&search=tiny")
     assert calls[0]["pipeline_tag"] == "image-classification"
 
@@ -125,9 +193,65 @@ def test_listing_maps_website_date_sorts(sort, api_sort):
     assert catalog.parse_link(f"https://huggingface.co/models?sort={sort}") == ("listing", {"sort": api_sort})
 
 
-def test_unsupported_listing_filter_does_not_import_different_list():
-    with pytest.raises(ValueError, match="filter"):
-        catalog.parse_link("https://huggingface.co/models?pipeline_tag=text-generation")
+def test_non_image_listing_is_preserved_without_timm_filter(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link("https://huggingface.co/models?pipeline_tag=text-generation&library=transformers")
+    assert calls[0]["pipeline_tag"] == "text-generation"
+    assert calls[0]["filter"] == "transformers"
+
+
+def test_library_and_tag_listing_filters_are_combined(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link("https://huggingface.co/models?library=timm&filter=license:mit")
+    assert calls[0]["filter"] == ["license:mit", "timm"]
+
+
+@pytest.mark.parametrize("task", ["object-detection", "text-generation", "tabular-regression", "time-series-forecasting"])
+def test_legacy_task_filter_is_a_pipeline_constraint(monkeypatch, task):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link(f"https://huggingface.co/models?library=timm&filter={task}")
+    assert calls[0]["pipeline_tag"] == task
+    assert calls[0]["filter"] == "timm"
+
+
+def test_conflicting_task_filters_are_rejected():
+    with pytest.raises(ValueError, match="task"):
+        catalog.parse_link("https://huggingface.co/models?filter=object-detection&pipeline_tag=image-classification")
+
+
+@pytest.mark.parametrize("task,kind", [
+    ("image-classification", "image"), ("object-detection", "image"),
+    ("image-text-to-text", "image"),
+    ("tabular-classification", "tabular"), ("tabular-regression", "tabular"),
+    ("time-series-forecasting", "time-series"), ("time-series", "time-series"),
+    ("tabular", "tabular"), ("text-generation", "other"),
+])
+def test_hub_tasks_map_to_input_filters(client, task, kind):
+    catalog.save({"id": "org/model", "task": task})
+    model = client.get("/api/models").json()["models"][0]
+    assert model["input_type"] == kind
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_multimodal_image_tasks_are_included_in_filtered_results_and_exports(client, existing):
+    record = {"id": "microsoft/Florence-2-base", "source": "Hugging Face",
+              "task": "image-text-to-text", "verdict": "not-analyzed"}
+    catalog.save(record)
+    catalog.save({"id": "org/text-only", "source": "Hugging Face", "task": "text-generation"})
+    if existing:
+        with catalog.connect() as conn:
+            conn.execute("UPDATE models SET input_type='other' WHERE model_id=?", (record["id"],))
+            conn.execute("PRAGMA user_version=1")
+    params = {"source": "Hugging Face", "input_type": "image"}
+    for endpoint in ("/api/models", "/api/models/export"):
+        result = client.get(endpoint, params=params).json()
+        models = result["models"] if isinstance(result, dict) else result
+        assert [m["id"] for m in models] == [record["id"]]
+        assert models[0]["input_type"] == "image"
+        assert models[0]["verdict"] == "not-analyzed"
 
 
 def test_invalid_link_and_busy_import(client):
@@ -138,13 +262,45 @@ def test_invalid_link_and_busy_import(client):
 
 
 def test_upstream_failure_preserves_saved_catalog(client, monkeypatch):
-    import httpx
     catalog.save({"id": "org/saved", "verdict": "not-analyzed"})
     def unavailable(*args, **kwargs):
         raise httpx.ConnectError("Unavailable")
-    monkeypatch.setattr(catalog, "hf_json", unavailable)
-    assert client.post("/api/refresh").status_code == 502
+    monkeypatch.setattr(catalog, "hf_page", unavailable)
+    result = catalog.refresh(sources=("hf",))
+    assert len(result["errors"]) == 2
     assert client.get("/api/models").json()["models"][0]["id"] == "org/saved"
+
+
+def test_background_scrape_lifecycle(client, monkeypatch):
+    started, finish = threading.Event(), threading.Event()
+
+    def discover(source, *_):
+        if source != "hf":
+            return
+        yield {"id": "org/saved", "source": "Hugging Face", "verdict": "not-analyzed"}, None
+        started.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(catalog, "discover", discover)
+    assert client.get("/api/scrape/status").json()["state"] == "idle"
+    try:
+        response = client.post("/api/refresh")
+        assert response.status_code == 202
+        assert response.json()["started_at"]
+        assert started.wait(3)
+        assert client.post("/api/refresh").status_code == 409
+        assert client.post("/api/import", json={"link": "org/tiny"}).status_code == 409
+        listing = client.get("/api/models").json()
+        assert listing["models"][0]["id"] == "org/saved"
+        assert listing["scrape"]["state"] == "running"
+        assert listing["scrape"]["discovered"] == listing["scrape"]["processed"] == 1
+    finally:
+        finish.set()
+        assert catalog.LOCK.acquire(timeout=3)
+        catalog.LOCK.release()
+    status = client.get("/api/scrape/status").json()
+    assert (status["state"], status["analyzed"], status["errors"]) == ("completed", 0, 0)
+    assert status["finished_at"]
 
 
 def test_hub_renames_follow_only_same_host_redirects(monkeypatch):
@@ -185,12 +341,326 @@ def test_real_bounded_graph_uses_checker():
     assert result["report"]["local_compile"]["status"] == "not-requested"
 
 
+def test_regnet_falls_back_when_constructor_needs_tensor_values():
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"architecture": "regnetx_002", "pretrained_cfg": {"input_size": [3, 32, 32]}})
+    assert result["parameters"] < 15_000_000
+    assert result["report"]["operations"]
+
+
+def test_large_regnet_is_rejected_without_allocating_real_parameters(monkeypatch):
+    import torch
+    from belfort_eml_checker.catalog_worker import OutsideBounds, analyze
+
+    parameter = torch.nn.Parameter.__new__
+
+    def require_meta(cls, data=None, requires_grad=True):
+        assert data is None or data.is_meta, "Oversized models must not allocate real weights"
+        return parameter(cls, data, requires_grad)
+
+    monkeypatch.setattr(torch.nn.Parameter, "__new__", require_meta)
+    with pytest.raises(OutsideBounds, match="15M parameter"):
+        analyze({"architecture": "regnety_320"})
+
+
 @pytest.mark.parametrize("config", [
     {"architecture": "remote_custom_code"},
     {"architecture": "resnet18", "num_classes": 10000000},
     {"architecture": "resnet18", "pretrained_cfg": {"input_size": [3, 99999, 99999]}},
+    {"source": "torchvision", "architecture": "resnet152"},
+    {"source": "remote", "architecture": "resnet18"},
 ])
 def test_analyzer_rejects_unbounded_configuration(config):
     from belfort_eml_checker.catalog_worker import analyze
     with pytest.raises(ValueError):
         analyze(config)
+
+
+def test_pagination_follows_cursor_deduplicates_and_stops(monkeypatch):
+    calls = []
+    def page(path, params):
+        calls.append((path, params))
+        return [{"id": "org/shared"}, {"id": f"org/page{len(calls)}"}, {"id": "../bad"}], "https://huggingface.co/api/models?cursor=next"
+    monkeypatch.setattr(catalog, "hf_page", page)
+    assert catalog.model_listing({"filter": "timm"}) == ["org/shared", "org/page1", "org/page2"]
+    assert calls == [("api/models", {"filter": "timm"}), ("api/models?cursor=next", None)]
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1/api/models", "https://huggingface.co/evil", "http://huggingface.co/api/models"])
+def test_pagination_cannot_leave_listing(monkeypatch, url):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda *args: (calls.append(args) or [], url))
+    with pytest.raises(ValueError, match="pagination"):
+        catalog.model_listing({})
+    assert len(calls) == 1
+
+
+def test_refresh_grows_discovery_and_keeps_partial_results(client, monkeypatch):
+    calls = []
+    def listing(path, params):
+        calls.append((path, params))
+        if params and params.get("filter") == "timm":
+            return [{"id": "timm/variant", "library_name": "timm", "sha": "a" * 40}], None
+        page = int(path.split("=")[-1]) if "cursor" in path else 1
+        if page == 5:
+            raise httpx.HTTPStatusError("Rate limited", request=httpx.Request("GET", "https://huggingface.co/api/models"),
+                                        response=httpx.Response(429))
+        models = [{"id": f"org/model-{page}-{i}", "library_name": "transformers", "tags": ["license:mit"]}
+                  for i in range(100)]
+        models.append({"id": "org/shared"})
+        return models, f"https://huggingface.co/api/models?cursor={page+1}"
+
+    monkeypatch.setattr(catalog, "hf_page", listing)
+    monkeypatch.setattr(catalog, "hf_json", lambda path: {"architecture": "resnet18"})
+    monkeypatch.setattr(catalog, "analyze_config", lambda _: {"error": "Over the limit", "skipped": True})
+    result = catalog.refresh(sources=("hf",), max_hf=700)
+    ids = [m["id"] for m in client.get("/api/models/export").json()]
+    assert len(ids) == result["imported"] == 401
+    assert len(set(ids)) == len(ids)
+    assert "org/model-4-99" in ids and "timm/variant" in ids
+    assert calls[-1][0] == "api/models?cursor=5"
+    assert len(result["errors"]) == 1
+    assert all("author" not in params for _, params in calls if params)
+    assert client.get("/api/models/org/model-1-0").json()["license"] == "mit"
+
+
+def test_installed_timm_uses_bounded_worker_and_reuses_analysis(client, monkeypatch):
+    worker_calls, analyzed = [], []
+    monkeypatch.setattr(catalog, "run_worker", lambda *args: worker_calls.append(args) or ["resnet34", "vit_huge"])
+    def analyze(serialized):
+        analyzed.append(json.loads(serialized))
+        if analyzed[-1]["architecture"] == "vit_huge":
+            return {"error": "This model exceeds the 15M parameter analysis limit.", "skipped": True}
+        return {"implementation": "timm test", "report": {"verdict": "supported"}}
+
+    monkeypatch.setattr(catalog, "analyze_config", analyze)
+    first = catalog.refresh(sources=("timm",))
+    assert first == {"imported": 2, "processed": 2, "analyzed": 1, "errors": []}
+    assert worker_calls == [("--list-timm",)]
+    assert analyzed[0] == {"source": "timm", "architecture": "resnet34", "use_default_input": True}
+    assert client.get("/api/models/timm/vit_huge").json()["verdict"] == "not-analyzed"
+    second = catalog.refresh(sources=("timm",))
+    assert second["analyzed"] == 0 and len(analyzed) == 2
+    assert catalog.refresh(sources=("timm",), max_timm=1, force=True)["analyzed"] == 1
+    assert len(analyzed) == 3
+    catalog.save({"id": "timm/resnet34", "source": "Hugging Face", "verdict": "unknown"})
+    assert client.get("/api/models/timm/resnet34?source=timm").json()["verdict"] == "supported"
+    assert client.get("/api/models/timm/resnet34?source=Hugging+Face").json()["verdict"] == "unknown"
+
+
+def test_hub_analysis_is_reused_only_for_the_same_revision_and_implementation(client, monkeypatch):
+    info = {"id": "org/model", "library_name": "timm", "sha": "a" * 40}
+    calls, implementation = [], ["version 1"]
+    monkeypatch.setattr(catalog, "implementation_key", lambda _: implementation.copy())
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: ([info], None))
+    monkeypatch.setattr(catalog, "hf_json", lambda path: calls.append(path) or {"architecture": "resnet18"})
+    monkeypatch.setattr(catalog, "analyze_config", lambda _: {"report": {"verdict": "supported"}})
+    assert catalog.refresh(sources=("hf",))["analyzed"] == 1
+    assert catalog.refresh(sources=("hf",))["analyzed"] == 0
+    info["sha"] = "b" * 40
+    assert catalog.refresh(sources=("hf",))["analyzed"] == 1
+    implementation[0] = "version 2"
+    assert catalog.refresh(sources=("hf",))["analyzed"] == 1
+    assert len(calls) == 3 and calls[0] != calls[1] == calls[2]
+
+
+def test_hub_config_rate_limit_defers_remaining_analysis(client, monkeypatch):
+    monkeypatch.setattr(catalog, "hf_page", lambda *_: ([
+        {"id": f"org/model-{i}", "library_name": "timm", "sha": "a" * 40} for i in range(3)
+    ], None))
+    calls = []
+    def unavailable(path):
+        calls.append(path)
+        raise httpx.HTTPStatusError("Rate limited", request=httpx.Request("GET", "https://huggingface.co/" + path),
+                                    response=httpx.Response(429))
+    monkeypatch.setattr(catalog, "hf_json", unavailable)
+    result = catalog.refresh(sources=("hf",))
+    assert len(calls) == len(result["errors"]) == 1
+    assert result["imported"] == 3 and result["analyzed"] == result["processed"] == 0
+    assert client.get("/api/models?filter=unverified").json()["total"] == 3
+
+
+@pytest.mark.parametrize("status", [200, 307, 429])
+def test_onnx_discovery_only_requests_manifest(client, monkeypatch, status):
+    requested = []
+    def handler(request):
+        requested.append(str(request.url))
+        if status == 307:
+            return httpx.Response(status, headers={"location": "https://example.com/model.onnx"})
+        if status == 429:
+            return httpx.Response(status)
+        return httpx.Response(200, json=[
+            {"model": "An ONNX model", "model_path": "vision/model.onnx", "opset_version": 13,
+             "metadata": {"tags": ["vision", "image classification"], "license": "MIT"}},
+            {"model": "Bad path", "model_path": "../model.onnx"},
+        ])
+
+    original = httpx.Client
+    monkeypatch.setattr(catalog.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    result = catalog.refresh(sources=("onnx",))
+    assert requested == [catalog.ONNX_MANIFEST]
+    assert result["analyzed"] == 0
+    if status != 200:
+        assert len(result["errors"]) == 1
+        assert client.get("/api/models").json()["total"] == 0
+        return
+    model = client.get("/api/models/onnx/vision/model@13").json()
+    assert (model["source"], model["task"], model["opset"], model["license"], model["verdict"]) == (
+        "ONNX Model Zoo", "image-classification", 13, "MIT", "not-analyzed")
+    assert model["url"] == "https://github.com/onnx/models/blob/main/vision/model.onnx"
+    assert "not available" in model["note"]
+    assert result["imported"] == 1
+
+
+def test_onnx_vision_input_filter_includes_manifest_categories_and_existing_rows(client, monkeypatch):
+    monkeypatch.setattr(catalog, "public_json", lambda *args, **kwargs: ([
+        {"model_path": "validated/vision/classification/new.onnx", "opset_version": 13,
+         "metadata": {"tags": ["vision", "classification"]}},
+        {"model_path": "validated/text/qa.onnx", "opset_version": 13,
+         "metadata": {"tags": ["text", "machine comprehension"]}},
+    ], None))
+    catalog.save({"id": "onnx/vision/old@13", "source": "ONNX Model Zoo", "task": "classification"})
+    with catalog.connect() as conn:
+        conn.execute("UPDATE models SET input_type='other' WHERE model_id='onnx/vision/old@13'")
+        conn.execute("PRAGMA user_version=0")
+    catalog.refresh(sources=("onnx",))
+    models = client.get("/api/models?source=ONNX+Model+Zoo&input_type=image").json()["models"]
+    assert {m["id"] for m in models} == {"onnx/vision/old@13", "onnx/validated/vision/classification/new@13"}
+    assert all(m["input_type"] == "image" for m in models)
+
+
+@pytest.mark.parametrize("name,shape", [("tabular_mlp", [1, 12]), ("sensor_cnn1d", [1, 3, 32])])
+def test_real_non_image_reference_graphs(name, shape):
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"source": "reference", "architecture": name})
+    assert result["input_shape"] == shape
+    assert result["report"]["verdict"] == "supported"
+    assert result["report"]["local_compile"]["status"] == "not-requested"
+    assert "sha256:" in result["implementation"]
+    assert sum(result["report"]["counts"].values()) >= 3
+
+
+def test_real_torchvision_graph_without_weights():
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"source": "torchvision", "architecture": "squeezenet1_1",
+                      "pretrained_cfg": {"input_size": [3, 32, 32]}})
+    assert result["parameters"] < 15_000_000
+    assert result["implementation"].startswith("torchvision ")
+    assert result["report"]["counts"]["unsupported"] > 0  # Stock max pooling is not silently fixed.
+    assert result["report"]["local_compile"]["status"] == "not-requested"
+
+
+def test_local_sources_keep_provenance_and_fixture_labels(client, monkeypatch):
+    monkeypatch.setattr(catalog, "analyze_config", lambda _: {
+        "implementation": "installed-test-version", "report": {"verdict": "supported"},
+    })
+    catalog.refresh(sources=("local",))
+    entries = client.get("/api/models/export").json()
+    assert len(entries) == 26
+    resnet = next(m for m in entries if m["id"] == "torchvision/resnet18")
+    assert resnet["url"] == "https://pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html"
+    assert resnet["implementation"] == "installed-test-version"
+    assert resnet["revision"] == "installed-test-version"
+    references = [m for m in entries if m["source"] == "Local reference"]
+    assert {m["task"] for m in references} == {"tabular", "time-series"}
+    assert all("Untrained" in m["note"] and m["downloads"] is None for m in references)
+
+
+def test_legacy_sqlite_data_is_migrated(client):
+    record = {"id": "org/legacy", "source": "Hugging Face", "task": "image-classification",
+              "verdict": "supported", "parameters": 100}
+    with sqlite3.connect(catalog.DB) as conn:
+        conn.execute("CREATE TABLE models (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        conn.execute("INSERT INTO models VALUES (?,?)", (record["id"], json.dumps(record)))
+    params = {"source": "Hugging Face", "input_type": "image", "filter": "candidates", "q": "Legacy", "size": "5"}
+    assert client.get("/api/models", params=params).json()["models"] == [{**record, "input_type": "image"}]
+    with catalog.connect() as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert "models_source" in {row[1] for row in conn.execute("PRAGMA index_list(models)")}
+
+
+def test_model_queries_and_full_detail_at_scale(client):
+    empty = client.get("/api/models").json()
+    assert (empty["models"], empty["total"], empty["total_pages"], empty["latest_checked_at"]) == ([], 0, 0, None)
+    operations = [{"op": "aten.add.Tensor", "status": "supported"}]
+    for i in range(2600):
+        group = i % 4
+        catalog.save({"id": f"org/model-{i:04}", "architecture": "Needle" if group == 0 else "Other",
+                      "source": "timm" if group < 2 else "Hugging Face",
+                      "task": "image-classification" if group < 2 else "text-generation",
+                      "verdict": ("supported", "needs-approximation", "unsupported", "not-analyzed")[group],
+                      "parameters": i * 10_000 if group != 3 else None,
+                      "downloads": i, "checked_at": "2026-12-15T11:00:00+00:00",
+                      **({"report": {"counts": {"supported": 1}, "verdict": "supported",
+                                     "operations": operations}} if group == 0 else {})})
+    listing = client.get("/api/models", params={"page": 2}).json()
+    assert listing["models"][0]["id"] == "org/model-2551"
+    assert (listing["total"], listing["page"], listing["page_size"], listing["total_pages"]) == (2600, 2, 48, 55)
+    assert listing["stats"] == {"total": 2600, "candidates": 1300, "blocked": 650, "unverified": 650}
+    assert listing["sources"] == ["Hugging Face", "timm"]
+    assert listing["latest_checked_at"] == "2026-12-15T11:00:00+00:00"
+    params = {"q": "nEeDlE", "source": "timm", "input_type": "image", "filter": "candidates",
+              "size": "5", "sort": "parameters"}
+    shortlist = client.get("/api/models", params={**params, "page": 2, "page_size": 25}).json()
+    assert (shortlist["total"], shortlist["total_pages"], shortlist["models"][0]["id"]) == (126, 6, "org/model-0100")
+    assert "operations" not in shortlist["models"][0]["report"]
+    assert client.get("/api/models/org/model-0100").json()["report"]["operations"] == operations
+    export = client.get("/api/models/export", params=params).json()
+    assert len(export) == 126 and export[-1]["id"] == "org/model-0500"
+    assert export[0]["report"]["operations"] == operations
+    assert client.get("/api/models", params={"page": 9999}).json()["page"] == 55
+    assert client.get("/api/models", params={"q": "%"}).json()["total"] == 0
+    assert client.get("/api/models", params={"filter": "unverified", "input_type": "other"}).json()["total"] == 650
+    assert client.get("/api/models/missing/model").status_code == 404
+    for field, value in (("page", 0), ("page_size", 1000), ("sort", "invalid"), ("size", "-1")):
+        assert client.get("/api/models", params={field: value}).status_code == 422
+
+
+def test_name_sort_uses_displayed_name_before_model_path(client):
+    records = (
+        ("onnx/vision/body/lresnet@13", "LResNet"),
+        ("onnx/vision/classification/alexnet@13", "alexnet"),
+        ("onnx/vision/classification/alexnet@11", "AlexNet"),
+    )
+    for model_id, name in records:
+        catalog.save({"id": model_id, "name": name, "source": "ONNX Model Zoo"})
+    catalog.save({"id": "zz/bert", "source": "Hugging Face"})
+    params = {"sort": "name", "page_size": 3}
+    models = client.get("/api/models", params=params).json()["models"]
+    assert [m["id"] for m in models] == [records[2][0], records[1][0], "zz/bert"]
+    models = client.get("/api/models", params={**params, "page": 2}).json()["models"]
+    assert [m["id"] for m in models] == [records[0][0]]
+
+
+@pytest.mark.parametrize("has_source_filters", [False, True], ids=["PR2", "PR3"])
+def test_prior_html_new_script_loads_catalog(has_source_filters):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("The cached-page regression requires Node")
+    # PR #2 and #3 share these elements; only PR #3 has source and task filters.
+    ids = ("stat-total stat-candidates stat-blocked result-count catalog updated search size sort "
+           "load-error import-form import-button import-feedback refresh close-details details export")
+    if has_source_filters:
+        ids += " source task"
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const elements = Object.fromEntries(process.argv[2].split(' ').map(id => [
+  '#' + id, {value: '', addEventListener() {}, setAttribute() {}, textContent: ''}
+]));
+const document = {querySelector: id => elements[id] ?? null, querySelectorAll: () => []};
+const fetch = async url => {
+  assert.match(url, /^\/api\/models\?/);
+  return {ok: true, json: async () => ({
+    models: [], total: 0, page: 1, total_pages: 0, page_size: 48,
+    stats: {total: 2000, candidates: 0, blocked: 0, unverified: 2000}
+  })};
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document, fetch, URLSearchParams});
+setImmediate(() => {
+  assert.equal(elements['#load-error'].hidden, true, elements['#load-error'].textContent);
+  assert.match(elements['#catalog'].innerHTML, /No models match/);
+});
+"""
+    subprocess.run([node, "-e", script, str(catalog.WEB / "app.js"), ids], check=True, capture_output=True, text=True)
