@@ -340,6 +340,7 @@ def test_conflicting_task_filters_are_rejected():
 
 @pytest.mark.parametrize("task,kind", [
     ("image-classification", "image"), ("object-detection", "image"),
+    ("image-text-to-text", "image"),
     ("tabular-classification", "tabular"), ("tabular-regression", "tabular"),
     ("time-series-forecasting", "time-series"), ("time-series", "time-series"),
     ("tabular", "tabular"), ("text-generation", "text"),
@@ -350,6 +351,25 @@ def test_hub_tasks_map_to_input_filters(client, task, kind):
     catalog.save({"id": "org/model", "task": task})
     model = client.get("/api/models").json()["models"][0]
     assert model["input_type"] == kind
+
+
+@pytest.mark.parametrize("previous_schema", [None, 1, 2])
+def test_multimodal_image_tasks_are_included_in_filtered_results_and_exports(client, previous_schema):
+    record = {"id": "microsoft/Florence-2-base", "source": "Hugging Face",
+              "task": "image-text-to-text", "verdict": "not-analyzed"}
+    catalog.save(record)
+    catalog.save({"id": "org/text-only", "source": "Hugging Face", "task": "text-generation"})
+    if previous_schema is not None:
+        with catalog.connect() as conn:
+            conn.execute("UPDATE models SET input_type='other' WHERE model_id=?", (record["id"],))
+            conn.execute(f"PRAGMA user_version={previous_schema}")
+    params = {"source": "Hugging Face", "input_type": "image"}
+    for endpoint in ("/api/models", "/api/models/export"):
+        result = client.get(endpoint, params=params).json()
+        models = result["models"] if isinstance(result, dict) else result
+        assert [m["id"] for m in models] == [record["id"]]
+        assert models[0]["input_type"] == "image"
+        assert models[0]["verdict"] == "not-analyzed"
 
 
 def test_invalid_link_and_busy_import(client):
@@ -444,6 +464,21 @@ def test_regnet_falls_back_when_constructor_needs_tensor_values():
     result = analyze({"architecture": "regnetx_002", "pretrained_cfg": {"input_size": [3, 32, 32]}})
     assert result["parameters"] < 15_000_000
     assert result["report"]["operations"]
+
+
+def test_large_regnet_is_rejected_without_allocating_real_parameters(monkeypatch):
+    import torch
+    from belfort_eml_checker.catalog_worker import OutsideBounds, analyze
+
+    parameter = torch.nn.Parameter.__new__
+
+    def require_meta(cls, data=None, requires_grad=True):
+        assert data is None or data.is_meta, "Oversized models must not allocate real weights"
+        return parameter(cls, data, requires_grad)
+
+    monkeypatch.setattr(torch.nn.Parameter, "__new__", require_meta)
+    with pytest.raises(OutsideBounds, match="15M parameter"):
+        analyze({"architecture": "regnety_320"})
 
 
 @pytest.mark.parametrize("config", [
@@ -712,12 +747,13 @@ def test_non_image_discovery_keeps_hub_tabular_metadata_and_checks_transformers(
         assert [(m["id"], m["verdict"]) for m in models] == [(f"org/{name}", verdict)]
 
 
-def test_cached_hub_rows_reindexed_for_new_input_types(client):
+@pytest.mark.parametrize("previous_schema", [1, 2])
+def test_cached_hub_rows_reindexed_for_new_input_types(client, previous_schema):
     catalog.save({"id": "org/text", "task": "fill-mask"})
     catalog.save({"id": "org/speech", "task": "automatic-speech-recognition"})
     with catalog.connect() as conn:
         conn.execute("UPDATE models SET input_type='other'")
-        conn.execute("PRAGMA user_version=1")
+        conn.execute(f"PRAGMA user_version={previous_schema}")
     assert [m["id"] for m in client.get("/api/models?input_type=text").json()["models"]] == ["org/text"]
     assert [m["id"] for m in client.get("/api/models?input_type=audio").json()["models"]] == ["org/speech"]
 

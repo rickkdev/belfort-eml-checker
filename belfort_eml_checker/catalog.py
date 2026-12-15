@@ -81,7 +81,8 @@ def now():
 def input_type(task):
     if task in {"image-classification", "zero-shot-image-classification", "object-detection",
                 "zero-shot-object-detection", "image-segmentation", "depth-estimation",
-                "image-feature-extraction", "image-to-image", "mask-generation", "keypoint-detection"}:
+                "image-feature-extraction", "image-to-image", "image-text-to-text",
+                "mask-generation", "keypoint-detection"}:
         return "image"
     if task in {"tabular", "tabular-classification", "tabular-regression"}:
         return "tabular"
@@ -126,15 +127,15 @@ def connect():
         with SCHEMA_LOCK, conn:
             if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 conn.execute("PRAGMA journal_mode=WAL")
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
                 conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models_model_id'").fetchone():
                     migrate(conn)
-                if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
                     rows = conn.execute("SELECT id, data FROM models").fetchall()
                     conn.executemany("UPDATE models SET input_type=? WHERE id=?",
                                      [(model_input_type(json.loads(data)), key) for key, data in rows])
-                    conn.execute("PRAGMA user_version=2")
+                    conn.execute("PRAGMA user_version=3")
         with conn:
             yield conn
     finally:

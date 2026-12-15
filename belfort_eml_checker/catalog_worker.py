@@ -135,11 +135,12 @@ def installed_model(config, source, torch):
             with torch.device("meta"):
                 probe = timm.create_model(architecture, pretrained=False, num_classes=classes)
         except (RuntimeError, NotImplementedError):
-            pass
-        else:
-            if sum(p.numel() for p in probe.parameters()) > MAX_PARAMETERS:
-                raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
-            del probe
+            # RegNet needs concrete configuration tensors, but its weights can
+            # still be meta tensors when the device is passed explicitly.
+            probe = timm.create_model(architecture, pretrained=False, num_classes=classes, device="meta")
+        if sum(p.numel() for p in probe.parameters()) > MAX_PARAMETERS:
+            raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+        del probe
         torch.manual_seed(0)
         model = timm.create_model(architecture, pretrained=False, num_classes=classes)
         implementation = "timm " + timm.__version__
