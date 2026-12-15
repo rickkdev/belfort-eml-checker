@@ -94,11 +94,11 @@ def test_listing_and_collection_are_bounded(monkeypatch):
     def metadata(path, params=None):
         calls.append((path, params))
         items = [{"id": f"org/model{i}", "type": "model"} for i in range(20)]
-        return {"items": items + [{"id": "../bad", "type": "model"}]} if "collections" in path else items
+        return {"items": items + [{"id": "../bad", "type": "model"}]}
 
     monkeypatch.setattr(catalog, "hf_json", metadata)
-    assert len(catalog.resolve_link("https://huggingface.co/models?search=tiny")) == 12
-    assert calls[-1][1]["filter"] == "timm"
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: ([{"id": f"org/model{i}"} for i in range(20)], None))
+    assert len(catalog.resolve_link("https://huggingface.co/models?search=tiny")) == catalog.PAGE_SIZE
     assert len(catalog.resolve_link("https://huggingface.co/collections/org/tiny-123")) == 12
 
 
@@ -106,8 +106,8 @@ def test_listing_preserves_author_filter(monkeypatch):
     calls = []
     def metadata(path, params=None):
         calls.append(params)
-        return []
-    monkeypatch.setattr(catalog, "hf_json", metadata)
+        return [], None
+    monkeypatch.setattr(catalog, "hf_page", metadata)
     catalog.resolve_link("https://huggingface.co/models?author=alice&search=resnet18&sort=likes")
     assert calls[0]["author"] == "alice"
     assert calls[0]["sort"] == "likes"
@@ -115,7 +115,7 @@ def test_listing_preserves_author_filter(monkeypatch):
 
 def test_listing_preserves_image_classification_task(monkeypatch):
     calls = []
-    monkeypatch.setattr(catalog, "hf_json", lambda path, params: calls.append(params) or [])
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
     catalog.resolve_link("https://huggingface.co/models?pipeline_tag=image-classification&search=tiny")
     assert calls[0]["pipeline_tag"] == "image-classification"
 
@@ -125,9 +125,12 @@ def test_listing_maps_website_date_sorts(sort, api_sort):
     assert catalog.parse_link(f"https://huggingface.co/models?sort={sort}") == ("listing", {"sort": api_sort})
 
 
-def test_unsupported_listing_filter_does_not_import_different_list():
-    with pytest.raises(ValueError, match="filter"):
-        catalog.parse_link("https://huggingface.co/models?pipeline_tag=text-generation")
+def test_non_image_listing_is_preserved_without_timm_filter(monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda path, params: (calls.append(params) or [], None))
+    catalog.resolve_link("https://huggingface.co/models?pipeline_tag=text-generation&library=transformers")
+    assert calls[0]["pipeline_tag"] == "text-generation"
+    assert calls[0]["filter"] == "transformers"
 
 
 def test_invalid_link_and_busy_import(client):
@@ -142,8 +145,11 @@ def test_upstream_failure_preserves_saved_catalog(client, monkeypatch):
     catalog.save({"id": "org/saved", "verdict": "not-analyzed"})
     def unavailable(*args, **kwargs):
         raise httpx.ConnectError("Unavailable")
-    monkeypatch.setattr(catalog, "hf_json", unavailable)
-    assert client.post("/api/refresh").status_code == 502
+    monkeypatch.setattr(catalog, "hf_page", unavailable)
+    monkeypatch.setattr(catalog, "local_records", lambda: {"imported": [], "errors": []})
+    response = client.post("/api/refresh")
+    assert response.status_code == 200
+    assert len(response.json()["errors"]) == len(catalog.SEED_SEARCHES)
     assert client.get("/api/models").json()["models"][0]["id"] == "org/saved"
 
 
@@ -189,8 +195,69 @@ def test_real_bounded_graph_uses_checker():
     {"architecture": "remote_custom_code"},
     {"architecture": "resnet18", "num_classes": 10000000},
     {"architecture": "resnet18", "pretrained_cfg": {"input_size": [3, 99999, 99999]}},
+    {"source": "torchvision", "architecture": "resnet152"},
+    {"source": "remote", "architecture": "resnet18"},
 ])
 def test_analyzer_rejects_unbounded_configuration(config):
     from belfort_eml_checker.catalog_worker import analyze
     with pytest.raises(ValueError):
         analyze(config)
+
+
+def test_pagination_follows_cursor_deduplicates_and_stops(monkeypatch):
+    calls = []
+    def page(path, params):
+        calls.append((path, params))
+        return [{"id": "org/shared"}, {"id": f"org/page{len(calls)}"}, {"id": "../bad"}], "https://huggingface.co/api/models?cursor=next"
+    monkeypatch.setattr(catalog, "hf_page", page)
+    assert catalog.model_listing({"filter": "timm"}) == ["org/shared", "org/page1", "org/page2"]
+    assert calls == [("api/models", {"filter": "timm"}), ("api/models?cursor=next", None)]
+
+
+@pytest.mark.parametrize("url", ["https://127.0.0.1/api/models", "https://huggingface.co/evil", "http://huggingface.co/api/models"])
+def test_pagination_cannot_leave_listing(monkeypatch, url):
+    calls = []
+    monkeypatch.setattr(catalog, "hf_page", lambda *args: (calls.append(args) or [], url))
+    with pytest.raises(ValueError, match="pagination"):
+        catalog.model_listing({})
+    assert len(calls) == 1
+
+
+def test_refresh_grows_discovery_and_keeps_partial_results(monkeypatch):
+    calls = []
+    def listing(params):
+        calls.append(params)
+        if params["search"] == catalog.SEED_SEARCHES[0]:
+            raise ValueError("One unavailable source")
+        return [f"org/{params['search']}-{i}" for i in range(16)] + ["org/shared"]
+    monkeypatch.setattr(catalog, "model_listing", listing)
+    monkeypatch.setattr(catalog, "local_records", lambda: {"imported": [{"id": "reference/tabular_mlp"}], "errors": []})
+    monkeypatch.setattr(catalog, "ingest", lambda ids: {"imported": [{"id": i} for i in ids], "errors": []})
+    result = catalog.refresh()
+    ids = [m["id"] for m in result["imported"]]
+    assert len(ids) == catalog.DISCOVERY_LIMIT + 1
+    assert len(set(ids)) == len(ids)
+    assert ids[0] == "reference/tabular_mlp"
+    assert len(result["errors"]) == 1
+    assert all("author" not in params for params in calls)
+
+
+@pytest.mark.parametrize("name,shape", [("tabular_mlp", [1, 12]), ("sensor_cnn1d", [1, 3, 32])])
+def test_real_non_image_reference_graphs(name, shape):
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"source": "reference", "architecture": name})
+    assert result["input_shape"] == shape
+    assert result["report"]["verdict"] == "supported"
+    assert result["report"]["local_compile"]["status"] == "not-requested"
+    assert "sha256:" in result["implementation"]
+    assert sum(result["report"]["counts"].values()) >= 3
+
+
+def test_real_torchvision_graph_without_weights():
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"source": "torchvision", "architecture": "squeezenet1_1",
+                      "pretrained_cfg": {"input_size": [3, 32, 32]}})
+    assert result["parameters"] < 15_000_000
+    assert result["implementation"].startswith("torchvision ")
+    assert result["report"]["counts"]["unsupported"] > 0  # Stock max pooling is not silently fixed.
+    assert result["report"]["local_compile"]["status"] == "not-requested"
