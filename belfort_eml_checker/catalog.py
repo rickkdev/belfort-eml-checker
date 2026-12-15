@@ -183,7 +183,7 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
         conn.execute("BEGIN")
         query = f"SELECT data FROM models{where} ORDER BY {order}, model_id, id"
         if page is None:
-            return [public_record(json.loads(row[0])) for row in conn.execute(query, params)]
+            return [public_record(json.loads(row[0]), full=True) for row in conn.execute(query, params)]
         total = conn.execute(f"SELECT COUNT(*) FROM models{where}", params).fetchone()[0]
         total_pages = (total + page_size - 1) // page_size
         page = min(page, max(1, total_pages))

@@ -572,6 +572,7 @@ def test_model_queries_and_full_detail_at_scale(client):
     assert client.get("/api/models/org/model-0100").json()["report"]["operations"] == operations
     export = client.get("/api/models/export", params=params).json()
     assert len(export) == 126 and export[-1]["id"] == "org/model-0500"
+    assert export[0]["report"]["operations"] == operations
     assert client.get("/api/models", params={"page": 9999}).json()["page"] == 55
     assert client.get("/api/models", params={"q": "%"}).json()["total"] == 0
     assert client.get("/api/models", params={"filter": "unverified", "input_type": "other"}).json()["total"] == 650
