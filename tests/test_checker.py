@@ -43,6 +43,40 @@ def test_fraud_mlp_and_exported_program():
     assert exported.local_compile.status == "unavailable"
 
 
+@pytest.mark.parametrize(("layers", "expected_depth", "risk"), [
+    (1, 3, "low"), (2, 6, "medium"), (3, 9, "high"),
+])
+def test_fhe_cost_tracks_the_longest_branch(layers, expected_depth, risk):
+    class Branches(nn.Module):
+        def forward(self, x):
+            left = right = x
+            for _ in range(layers):
+                left = torch.relu(left * 2)
+                right = torch.sigmoid(right * 3)
+            return left + right
+
+    report = check_model(Branches().eval(), torch.ones(1, 3))
+    assert report.to_dict()["fhe_cost"] == {
+        "approximation_ops": 2 * layers, "sequential_depth": expected_depth,
+        "bootstrap_risk": risk, "low_depth_limit": 4, "medium_depth_limit": 8,
+    }
+
+
+def test_fhe_cost_counts_linear_matmul_and_convolution_but_not_plaintext():
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(4, 4)
+            self.conv = nn.Conv1d(1, 1, 1)
+
+        def forward(self, x):
+            weights = torch.sigmoid(self.linear.weight * 2)
+            return self.linear(self.conv(x) @ weights)
+
+    estimate = check_model(Model().eval(), torch.ones(1, 1, 4)).fhe_cost
+    assert (estimate.approximation_ops, estimate.sequential_depth, estimate.bootstrap_risk) == (0, 3, "low")
+
+
 @pytest.mark.parametrize("variant", ["mlp", "lola"])
 def test_belfort_mnist_examples(variant, belfort, monkeypatch):
     monkeypatch.setenv("BELFORT_MNIST_VARIANT", variant)

@@ -26,6 +26,14 @@ DEPTH_REASON = (
     f"{DOC}"
 )
 SDK_REJECTION = "the model uses operations that the Belfort compiler does not support:"
+MULTIPLICATION_DEPTH = 1
+APPROXIMATION_DEPTH = 2
+LOW_DEPTH_LIMIT = 4
+MEDIUM_DEPTH_LIMIT = 8
+MULTIPLICATIONS = frozenset("""
+    mul square linear matmul mm bmm addmm baddbmm mv dot einsum
+    convolution _convolution conv1d conv2d conv3d conv_transpose1d conv_transpose2d conv_transpose3d
+""".split())
 
 
 @dataclass(frozen=True)
@@ -50,12 +58,22 @@ class LocalCompile:
 
 
 @dataclass(frozen=True)
+class FHECostEstimate:
+    approximation_ops: int
+    sequential_depth: int
+    bootstrap_risk: str
+    low_depth_limit: int = LOW_DEPTH_LIMIT
+    medium_depth_limit: int = MEDIUM_DEPTH_LIMIT
+
+
+@dataclass(frozen=True)
 class Report:
     model: str
     operations: tuple[Operation, ...]
     local_compile: LocalCompile
     depth: int | None = None
     depth_reason: str = DEPTH_REASON
+    fhe_cost: FHECostEstimate | None = None
 
     @property
     def verdict(self) -> str:
@@ -102,6 +120,14 @@ def _secret_names(
             annotated.update(exported for param, exported in zip(parameters, names, strict=True)
                              if param in markers)
     return annotated or set(names)
+
+
+def _multiplication(node: Node, status: str) -> bool:
+    schema = getattr(node.target, "_schema", None)
+    if schema is None or not schema.name.startswith("aten::"):
+        return False
+    op = schema.name.split("::", 1)[1].removesuffix("_")
+    return op in MULTIPLICATIONS or (op in {"pow", "div"} and status == "supported")
 
 
 def _compare(
@@ -178,7 +204,11 @@ def check_model(
     encrypted: set[Node] = set()
     operations = []
     predictions = {}
+    depths: dict[Node, int] = {}
+    approximation_ops = 0
     for node in program.graph.nodes:
+        depth = max((depths[parent] for parent in node.all_input_nodes), default=0)
+        depths[node] = depth
         if (node.op == "placeholder" and node.name in names) or any(
             parent in encrypted for parent in node.all_input_nodes
         ):
@@ -186,6 +216,12 @@ def check_model(
         if node.op not in {"call_function", "call_method", "call_module"}:
             continue
         rule = classify(node, encrypted)
+        if node in encrypted:
+            if rule.status == "needs-approximation":
+                approximation_ops += 1
+                depths[node] += APPROXIMATION_DEPTH
+            elif _multiplication(node, rule.status):
+                depths[node] += MULTIPLICATION_DEPTH
         if program.range_constraints and rule.status != "unknown":
             rule = unknown("Belfort documents fixed input shapes, not symbolic export dimensions.", DOC)
         stack = node.meta.get("nn_module_stack") or {}
@@ -204,4 +240,7 @@ def check_model(
     else:
         undecided = tuple(op.node for op in operations if op.status == "unknown")
         local = _compare(module, example_input, calibration_inputs, predictions, undecided)
-    return Report(name, tuple(operations), local)
+    depth = max(depths.values(), default=0)
+    risk = "low" if depth <= LOW_DEPTH_LIMIT else "medium" if depth <= MEDIUM_DEPTH_LIMIT else "high"
+    estimate = FHECostEstimate(approximation_ops, depth, risk)
+    return Report(name, tuple(operations), local, fhe_cost=estimate)
