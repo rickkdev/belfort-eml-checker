@@ -117,9 +117,7 @@ def parse_link(link: str):
         fields = {key: values[0] for key, values in query.items()}
         if "library" in fields:
             library = fields.pop("library")
-            if "filter" in fields and fields["filter"] != library:
-                raise ValueError("Use one library filter.")
-            fields["filter"] = library
+            fields["filter"] = list(dict.fromkeys([fields["filter"], library])) if "filter" in fields else library
         if "sort" in fields:
             fields["sort"] = {"created": "createdAt", "modified": "lastModified", "trending": "trendingScore"}.get(fields["sort"], fields["sort"])
         if fields.get("sort", "downloads") not in {"downloads", "likes", "trending", "trendingScore", "lastModified", "createdAt"}:
