@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -48,17 +48,27 @@ def save(record):
 
 
 def hf_json(path: str, params=None):
-    # Only fixed-host JSON endpoints. No redirects, HTML scraping, or remote code.
+    # Renames may redirect, but no request may leave the fixed HTTPS host.
+    url = "https://huggingface.co/" + path
     with httpx.Client(timeout=20, follow_redirects=False) as client:
-        with client.stream("GET", "https://huggingface.co/" + path, params=params,
-                           headers={"User-Agent": "belfort-eml-checker-catalog/0.1"}) as response:
-            response.raise_for_status()
-            data = bytearray()
-            for chunk in response.iter_bytes():
-                data.extend(chunk)
-                if len(data) > 2_000_000:
-                    raise ValueError("Hugging Face response exceeded the 2MB limit.")
-    return json.loads(data)
+        for _ in range(4):
+            with client.stream("GET", url, params=params,
+                               headers={"User-Agent": "belfort-eml-checker-catalog/0.1"}) as response:
+                if response.is_redirect:
+                    url = urljoin(str(response.url), response.headers.get("location", ""))
+                    destination = urlparse(url)
+                    if destination.scheme != "https" or destination.netloc != "huggingface.co":
+                        raise ValueError("Refused a Hugging Face redirect outside the trusted host.")
+                    params = None
+                    continue
+                response.raise_for_status()
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data.extend(chunk)
+                    if len(data) > 2_000_000:
+                        raise ValueError("Hugging Face response exceeded the 2MB limit.")
+                return json.loads(data)
+    raise ValueError("Too many Hugging Face redirects.")
 
 
 def parse_link(link: str):
@@ -80,6 +90,8 @@ def parse_link(link: str):
         fields = {key: values[0][:100] for key, values in query.items() if key in {"search", "author", "sort"}}
         if fields.get("sort", "downloads") not in {"downloads", "likes", "trending", "trendingScore", "lastModified", "createdAt"}:
             raise ValueError("Use a downloads, likes, trending, or date sort filter.")
+        if fields.get("sort") == "trending":
+            fields["sort"] = "trendingScore"
         return "listing", fields
     if path.startswith("collections/"):
         slug = path.removeprefix("collections/")
@@ -118,6 +130,8 @@ def inspect_model(model_id):
     if not SLUG.fullmatch(model_id):
         raise ValueError("Invalid Hugging Face model id.")
     info = hf_json("api/models/" + model_id)
+    if SLUG.fullmatch(info.get("id", "")):
+        model_id = info["id"]
     record = {"id": model_id, "url": "https://huggingface.co/" + model_id,
               "source": "Hugging Face", "downloads": info.get("downloads", 0),
               "likes": info.get("likes", 0), "task": info.get("pipeline_tag", "unlisted"),

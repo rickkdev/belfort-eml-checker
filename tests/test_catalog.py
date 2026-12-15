@@ -130,6 +130,33 @@ def test_upstream_failure_preserves_saved_catalog(client, monkeypatch):
     assert client.get("/api/models").json()["models"][0]["id"] == "org/saved"
 
 
+def test_hub_renames_follow_only_same_host_redirects(monkeypatch):
+    import httpx
+    requested = []
+    def handler(request):
+        requested.append(str(request.url))
+        if request.url.path.endswith("/old"):
+            return httpx.Response(307, headers={"location": "/api/models/org/new"})
+        return httpx.Response(200, json={"id": "org/new"})
+    original = httpx.Client
+    monkeypatch.setattr(catalog.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    assert catalog.hf_json("api/models/org/old")["id"] == "org/new"
+    assert requested == ["https://huggingface.co/api/models/org/old", "https://huggingface.co/api/models/org/new"]
+
+
+def test_hub_redirect_cannot_leave_fixed_host(monkeypatch):
+    import httpx
+    requested = []
+    def handler(request):
+        requested.append(str(request.url))
+        return httpx.Response(307, headers={"location": "https://127.0.0.1/secret"})
+    original = httpx.Client
+    monkeypatch.setattr(catalog.httpx, "Client", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    with pytest.raises(ValueError, match="redirect"):
+        catalog.hf_json("api/models/org/old")
+    assert len(requested) == 1
+
+
 def test_real_bounded_graph_uses_checker():
     from belfort_eml_checker.catalog_worker import analyze
     result = analyze({"architecture": "repvgg_a0", "num_classes": 10,
