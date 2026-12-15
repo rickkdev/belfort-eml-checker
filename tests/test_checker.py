@@ -139,6 +139,21 @@ def test_secret_annotation_matches_export_renamed_input(belfort):
     assert add.encrypted
 
 
+@pytest.mark.parametrize(("pool", "shape", "options", "expected"), [
+    (nn.AvgPool1d, (1, 3, 8), {"padding": 1}, "unsupported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"padding": 1}, "unsupported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"ceil_mode": True}, "unsupported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"padding": 1, "divisor_override": 9}, "supported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {}, "supported"),
+])
+def test_avg_pool_divisor(pool, shape, options, expected, belfort):
+    model = pool(3, stride=2, count_include_pad=False, **options).eval()
+    report = check_model(model, torch.zeros(shape), local_compile=True)
+    assert report.verdict == expected
+    assert report.local_compile.status == ("rejected" if expected == "unsupported" else "accepted")
+    assert not report.local_compile.mismatches
+
+
 def test_unknown_does_not_become_supported_after_local_acceptance(belfort):
     report = check_model(nn.AdaptiveAvgPool2d(2).eval(), torch.zeros(1, 2, 8, 8),
                          local_compile=True)

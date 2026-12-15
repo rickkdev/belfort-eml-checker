@@ -27,7 +27,7 @@ SUPPORTED = Rule("supported", "Known lowering for typical inference operands.", 
 PLAINTEXT = Rule("supported", "Operates only on plaintext; no encrypted-op restriction.", CHECKS)
 EXACT = frozenset("""
     linear add sub mul neg flatten reshape view _unsafe_view squeeze unsqueeze
-    permute transpose t slice select avg_pool1d avg_pool2d
+    permute transpose t slice select
 """.split())
 ELEMENTWISE = frozenset("""
     relu relu6 leaky_relu prelu gelu silu mish elu celu selu sigmoid hardsigmoid
@@ -168,6 +168,20 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
         return convolution(node, op, encrypted)
     if op in {"mean", "sum"}:
         return reduction(node, op) if secret else PLAINTEXT
+    if op in {"avg_pool1d", "avg_pool2d"}:
+        padding = arg(node, "padding", 3, 0)
+        padded = any(padding) if isinstance(padding, (list, tuple)) else bool(padding)
+        ceil_mode = arg(node, "ceil_mode", 4, False)
+        include_pad = arg(node, "count_include_pad", 5, True)
+        divisor = arg(node, "divisor_override", 6) if op == "avg_pool2d" else None
+        if not include_pad and divisor is None and (padded or ceil_mode):
+            return unsupported(
+                "Excluding padding with nonzero padding or ceil mode lowers to indexed Linalg.",
+                "Set count_include_pad=True, or remove padding and use ceil_mode=False if the shape permits.",
+                "Changes border averages or output shape; validate on held-out data.",
+                INDEXED,
+            )
+        return SUPPORTED
     if op == "adaptive_avg_pool2d":
         size = arg(node, "output_size", 1)
         return SUPPORTED if size in (1, [1, 1], (1, 1)) else unknown(
