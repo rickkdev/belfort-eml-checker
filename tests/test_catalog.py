@@ -477,6 +477,23 @@ def test_onnx_discovery_only_requests_manifest(client, monkeypatch, status):
     assert result["imported"] == 1
 
 
+def test_onnx_vision_input_filter_includes_manifest_categories_and_existing_rows(client, monkeypatch):
+    monkeypatch.setattr(catalog, "public_json", lambda *args, **kwargs: ([
+        {"model_path": "validated/vision/classification/new.onnx", "opset_version": 13,
+         "metadata": {"tags": ["vision", "classification"]}},
+        {"model_path": "validated/text/qa.onnx", "opset_version": 13,
+         "metadata": {"tags": ["text", "machine comprehension"]}},
+    ], None))
+    catalog.save({"id": "onnx/vision/old@13", "source": "ONNX Model Zoo", "task": "classification"})
+    with catalog.connect() as conn:
+        conn.execute("UPDATE models SET input_type='other' WHERE model_id='onnx/vision/old@13'")
+        conn.execute("PRAGMA user_version=0")
+    catalog.refresh(sources=("onnx",))
+    models = client.get("/api/models?source=ONNX+Model+Zoo&input_type=image").json()["models"]
+    assert {m["id"] for m in models} == {"onnx/vision/old@13", "onnx/validated/vision/classification/new@13"}
+    assert all(m["input_type"] == "image" for m in models)
+
+
 @pytest.mark.parametrize("name,shape", [("tabular_mlp", [1, 12]), ("sensor_cnn1d", [1, 3, 32])])
 def test_real_non_image_reference_graphs(name, shape):
     from belfort_eml_checker.catalog_worker import analyze
