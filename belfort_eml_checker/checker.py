@@ -3,6 +3,7 @@
 from collections import Counter
 from dataclasses import asdict, dataclass
 from importlib.metadata import PackageNotFoundError, version
+from inspect import signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Sequence, get_type_hints
@@ -69,22 +70,30 @@ class Report:
                 "counts": dict(Counter(op.status for op in self.operations))}
 
 
-def _secret_names(program: ExportedProgram, model: torch.nn.Module | None) -> set[str]:
-    names = {s.arg.name for s in program.graph_signature.input_specs
-             if s.kind == InputKind.USER_INPUT}
+def _secret_names(
+    program: ExportedProgram, model: torch.nn.Module | None, args: tuple[torch.Tensor, ...],
+) -> set[str]:
+    names = [s.arg.name for s in program.graph_signature.input_specs
+             if s.kind == InputKind.USER_INPUT]
     annotated = {n.name for n in program.graph.nodes if n.op == "placeholder" and
                  "secret.secret" in n.meta.get("mlir.arg_attrs", {})}
     if model is not None:
         try:
             hints = get_type_hints(model.forward, include_extras=True)
         except (TypeError, NameError):
-            return names
-        annotated.update(
+            return set(names)
+        markers = {
             name for name, hint in hints.items() if name != "return" and
             any(isinstance(marker, type) and marker.__module__ == "belfort_ml._compile._annotations"
                 and marker.__name__ == "Secret" for marker in getattr(hint, "__metadata__", ()))
-        )
-    return annotated & names if annotated else names
+        }
+        if markers:
+            bound = signature(model.forward).bind(*args).arguments
+            if len(bound) != len(names):
+                return set(names)
+            annotated.update(exported for param, exported in zip(bound, names, strict=True)
+                             if param in markers)
+    return annotated or set(names)
 
 
 def _compare(
@@ -139,6 +148,7 @@ def check_model(
 ) -> Report:
     """Check a fixed-shape PyTorch model; a module must already be in eval mode."""
     module = None
+    args = ()
     if isinstance(model, ExportedProgram):
         if example_input is not None:
             raise ValueError("An ExportedProgram already contains an input signature.")
@@ -156,7 +166,7 @@ def check_model(
     else:
         raise TypeError("Expected an nn.Module or torch.export.ExportedProgram.")
 
-    names = _secret_names(program, module)
+    names = _secret_names(program, module, args)
     encrypted: set[Node] = set()
     operations = []
     predictions = {}

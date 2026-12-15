@@ -123,6 +123,22 @@ def test_plaintext_only_max_pool(belfort):
     assert add.encrypted and report.local_compile.status == "accepted"
 
 
+def test_secret_annotation_matches_export_renamed_input(belfort):
+    from typing import Annotated
+
+    class Mixed(nn.Module):
+        def forward(self, X: Annotated[torch.Tensor, belfort.Secret], clear):
+            return (torch.nn.functional.max_pool2d(X, 2)
+                    + torch.nn.functional.max_pool2d(clear, 2))
+
+    sample = (torch.zeros(1, 1, 8, 8), torch.zeros(1, 1, 8, 8))
+    report = check_model(Mixed().eval(), sample)
+    secret_pool, clear_pool, add = report.operations
+    assert secret_pool.encrypted and secret_pool.status == "unsupported"
+    assert not clear_pool.encrypted and clear_pool.status == "supported"
+    assert add.encrypted
+
+
 def test_unknown_does_not_become_supported_after_local_acceptance(belfort):
     report = check_model(nn.AdaptiveAvgPool2d(2).eval(), torch.zeros(1, 2, 8, 8),
                          local_compile=True)
