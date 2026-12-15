@@ -568,7 +568,7 @@ def onnx_records():
 
 def hf_records(limit, on_error, *, targeted_only=False):
     seen = set()
-    focused = min(24, limit // 12)
+    focused = min(24, max(1, limit // 12)) if limit else 0
     listings = [
         ({"filter": "timm"}, min(500, limit // 3)),
         ({"filter": "transformers", "pipeline_tag": "fill-mask", "search": "tiny"}, focused),

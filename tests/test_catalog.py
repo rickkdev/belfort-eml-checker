@@ -655,6 +655,20 @@ def test_local_sources_keep_provenance_and_fixture_labels(client, monkeypatch):
     assert all("Untrained" in m["note"] and m["downloads"] is None for m in references)
 
 
+@pytest.mark.parametrize("limit", [0, 1, 11])
+def test_targeted_hub_discovery_with_small_limit(monkeypatch, limit):
+    queries = []
+
+    def pages(params, **kwargs):
+        queries.append(params)
+        yield [{"id": "org/tiny", "pipeline_tag": params["pipeline_tag"]}]
+
+    monkeypatch.setattr(catalog, "listing_pages", pages)
+    records = list(catalog.hf_records(limit, pytest.fail, targeted_only=True))
+    assert [record["id"] for record in records] == (["org/tiny"] if limit else [])
+    assert bool(queries) == bool(limit)
+
+
 def test_non_image_discovery_keeps_hub_tabular_metadata_and_checks_transformers(client, monkeypatch):
     items = {
         "tabular-regression": {"id": "org/tabular", "library_name": "tabpfn"},
