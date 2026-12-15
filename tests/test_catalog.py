@@ -581,6 +581,22 @@ def test_model_queries_and_full_detail_at_scale(client):
         assert client.get("/api/models", params={field: value}).status_code == 422
 
 
+def test_name_sort_uses_displayed_name_before_model_path(client):
+    records = (
+        ("onnx/vision/body/lresnet@13", "LResNet"),
+        ("onnx/vision/classification/alexnet@13", "alexnet"),
+        ("onnx/vision/classification/alexnet@11", "AlexNet"),
+    )
+    for model_id, name in records:
+        catalog.save({"id": model_id, "name": name, "source": "ONNX Model Zoo"})
+    catalog.save({"id": "zz/bert", "source": "Hugging Face"})
+    params = {"sort": "name", "page_size": 3}
+    models = client.get("/api/models", params=params).json()["models"]
+    assert [m["id"] for m in models] == [records[2][0], records[1][0], "zz/bert"]
+    models = client.get("/api/models", params={**params, "page": 2}).json()["models"]
+    assert [m["id"] for m in models] == [records[0][0]]
+
+
 @pytest.mark.parametrize("has_source_filters", [False, True], ids=["PR2", "PR3"])
 def test_prior_html_new_script_loads_catalog(has_source_filters):
     node = shutil.which("node")

@@ -174,12 +174,14 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
             raise HTTPException(422, "Size must be 'all' or a positive parameter limit in millions.")
         clauses.append("parameters <= ?")
         params.append(int(size) * 1_000_000)
-    order = {"name": "model_id COLLATE NOCASE", "parameters": "parameters ASC NULLS LAST",
+    order = {"name": "display_name(data, model_id)", "parameters": "parameters ASC NULLS LAST",
              "downloads": "downloads DESC NULLS LAST"}.get(sort)
     if order is None:
         raise HTTPException(422, "Use downloads, parameters, or name for sorting.")
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with connect() as conn:
+        if sort == "name":
+            conn.create_function("display_name", 2, display_name, deterministic=True)
         conn.execute("BEGIN")
         query = f"SELECT data FROM models{where} ORDER BY {order}, model_id, id"
         if page is None:
@@ -199,6 +201,10 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
     return {"models": models, "total": total, "page": page, "page_size": page_size,
             "total_pages": total_pages, "stats": dict(zip(("total", "candidates", "blocked", "unverified"), counts)),
             "sources": sources, "latest_checked_at": counts[-1], "scrape": scrape_status(), "scope": SCOPE}
+
+
+def display_name(data, model_id):
+    return (json.loads(data).get("name") or model_id.rsplit("/", 1)[-1]).casefold()
 
 
 def public_json(url, *, host, params=None, redirects=0):
