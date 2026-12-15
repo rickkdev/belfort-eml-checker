@@ -18,6 +18,12 @@ class OutsideBounds(ValueError):
     pass
 
 
+class ParameterLimit(OutsideBounds):
+    def __init__(self, parameters):
+        super().__init__("This model exceeds the 15M parameter analysis limit.")
+        self.parameters = parameters
+
+
 def bounded_labels(key, labels):
     if not isinstance(labels, dict) or len(labels) > 2000:
         return False
@@ -149,8 +155,9 @@ def transformer_model(raw, max_parameters, modality):
     # Direct construction of an installed class has no remote-code resolution path.
     with torch.device("meta"):
         probe = model_class(config)
-    if sum(p.numel() for p in probe.parameters()) > max_parameters:
-        raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+    parameters = sum(p.numel() for p in probe.parameters())
+    if parameters > max_parameters:
+        raise ParameterLimit(parameters)
     del probe
     torch.manual_seed(0)
     model, samples, input_type = graph_inputs(model_class(config), config, modality, torch)
