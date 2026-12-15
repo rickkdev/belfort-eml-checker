@@ -104,12 +104,13 @@ def native_model_class(raw, config, transformers):
 
 def graph_inputs(model, config, modality, torch):
     inputs = signature(model.forward).parameters
-    if "input_features" in inputs and modality == "audio":
+    audio = modality == "audio" or (modality == "other" and "input_ids" not in inputs)
+    if "input_features" in inputs and audio:
         bins, length = getattr(config, "num_mel_bins", 0), 2 * getattr(config, "max_source_positions", 0)
         if not 1 <= bins <= 256 or not 1 <= length <= 4096:
             raise OutsideBounds("No bounded spectrogram input is available for this architecture.")
         names, samples = ["input_features"], [torch.zeros(1, bins, length)]
-    elif "input_values" in inputs and modality == "audio":
+    elif "input_values" in inputs and audio:
         if config.model_type == "audio-spectrogram-transformer":
             length, bins = config.max_length, config.num_mel_bins
             patch, time_stride, freq_stride = config.patch_size, config.time_stride, config.frequency_stride

@@ -869,6 +869,28 @@ def test_targeted_refresh_resumes_untagged_transformers(client, monkeypatch):
     assert visited == ["org/untagged"]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux permits setting the address-space limit")
+def test_targeted_refresh_analyzes_untagged_waveform(client, monkeypatch):
+    pytest.importorskip("transformers")
+    model_id, revision = "org/untagged-waveform", "a" * 40
+    catalog.save(catalog.hf_record(model_id, {"library_name": "transformers", "sha": revision}))
+    monkeypatch.setattr(catalog, "hf_records", lambda *args, **kwargs: ())
+
+    def config(path):
+        assert path == f"{model_id}/raw/{revision}/config.json"
+        return {"model_type": "wav2vec2", "architectures": ["Wav2Vec2ForCTC"], "hidden_size": 32,
+                "intermediate_size": 64, "num_hidden_layers": 1, "num_attention_heads": 4,
+                "conv_dim": [8, 8], "conv_stride": [5, 2], "conv_kernel": [40, 3],
+                "num_conv_pos_embeddings": 16, "num_conv_pos_embedding_groups": 4}
+
+    monkeypatch.setattr(catalog, "hf_json", config)
+    result = catalog.refresh(sources=("hf-text-audio",))
+    assert result["analyzed"] == 1, result
+    record = catalog.find_record(model_id)
+    assert record["input_shape"] == [1, 4096]
+    assert record["verdict"] == "unsupported"
+
+
 def test_legacy_sqlite_data_is_migrated(client):
     record = {"id": "org/legacy", "source": "Hugging Face", "task": "image-classification",
               "verdict": "supported", "parameters": 100}
