@@ -127,9 +127,6 @@ def installed_model(config, source, torch):
             shape = list(defaults.input_size)
     if type(classes) is not int or not 1 <= classes <= 2000:
         raise OutsideBounds("The local analyzer supports 1–2,000 output classes.")
-    if source != "reference" and (not isinstance(shape, list) or len(shape) != 3 or shape[0] != 3
-            or any(type(n) is not int or not 1 <= n <= 256 for n in shape)):
-        raise OutsideBounds("Expected an RGB input no larger than 256 × 256.")
     if source == "timm":
         # Check size without allocating weights for large architectures.
         try:
@@ -143,6 +140,10 @@ def installed_model(config, source, torch):
         if parameters > MAX_PARAMETERS:
             raise ParameterLimit(parameters)
         del probe
+    if source != "reference" and (not isinstance(shape, list) or len(shape) != 3 or shape[0] != 3
+            or any(type(n) is not int or not 1 <= n <= 256 for n in shape)):
+        raise OutsideBounds("Expected an RGB input no larger than 256 × 256.")
+    if source == "timm":
         torch.manual_seed(0)
         model = timm.create_model(architecture, pretrained=False, num_classes=classes)
         implementation = "timm " + timm.__version__

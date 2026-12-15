@@ -470,7 +470,7 @@ def test_upstream_failure_preserves_saved_catalog(client, monkeypatch):
 def test_background_scrape_lifecycle(client, monkeypatch):
     started, finish = threading.Event(), threading.Event()
 
-    def discover(source, *_):
+    def discover(source, *_, on_excluded=None):
         if source != "hf":
             return
         yield {"id": "org/saved", "source": "Hugging Face", "verdict": "not-analyzed"}, None
@@ -557,6 +557,14 @@ def test_large_regnet_is_rejected_without_allocating_real_parameters(monkeypatch
     monkeypatch.setattr(torch.nn.Parameter, "__new__", require_meta)
     with pytest.raises(OutsideBounds, match="15M parameter"):
         analyze({"architecture": "regnety_320"})
+
+
+def test_refresh_prunes_large_timm_model_with_high_resolution_input(client, monkeypatch):
+    name = "vit_base_patch16_384"
+    catalog.save(catalog.installed_record("timm", name))
+    monkeypatch.setattr(catalog, "timm_names", lambda: [name])
+    assert catalog.refresh(sources=("timm",))["errors"] == []
+    assert catalog.find_record("timm/" + name) is None
 
 
 @pytest.mark.parametrize("config", [
@@ -733,6 +741,19 @@ def test_onnx_vision_input_filter_includes_manifest_categories_and_existing_rows
     assert all(m["input_type"] == "image" for m in models)
 
 
+def test_onnx_refresh_excludes_gpt2_but_keeps_other_machine_comprehension_models(client, monkeypatch):
+    root = "validated/text/machine_comprehension"
+    paths = ["gpt-2/model/gpt2-10", "gpt-2/model/gpt2-lm-head-10", "bidaf/model/bidaf-10"]
+    monkeypatch.setattr(catalog, "public_json", lambda *args, **kwargs: ([
+        {"model_path": f"{root}/{path}.onnx", "opset_version": 10,
+         "metadata": {"tags": ["text", "machine comprehension"]}} for path in paths
+    ], None))
+    catalog.save({"id": f"onnx/{root}/{paths[0]}@10", "source": "ONNX Model Zoo",
+                  "task": "machine-comprehension"})
+    assert catalog.refresh(sources=("onnx",))["imported"] == 1
+    assert [model["id"] for model in client.get("/api/models/export").json()] == [f"onnx/{root}/{paths[2]}@10"]
+
+
 @pytest.mark.parametrize("name,shape", [
     ("tabular_mlp", [1, 12]), ("sensor_cnn1d", [1, 3, 32]),
     ("tabular_residual_mlp", [1, 32]), ("audio_waveform_cnn", [1, 1, 1024]),
@@ -836,6 +857,18 @@ def test_hub_discovery_can_return_no_eligible_models(monkeypatch):
     assert list(catalog.hf_records(1, pytest.fail)) == []
 
 
+@pytest.mark.parametrize("metadata", [{"safetensors": {"total": 80_000_000}}, {"gguf": {"architecture": "llama"}}])
+def test_hub_refresh_deletes_cached_models_excluded_by_listing_metadata(client, monkeypatch, metadata):
+    model_id = "org/old"
+    catalog.save(catalog.hf_record(model_id, {"pipeline_tag": "image-classification"}))
+    catalog.save({"id": "org/kept", "source": "Hugging Face", "task": "image-classification"})
+    monkeypatch.setattr(catalog, "hf_page", lambda *_: ([{"id": model_id, **metadata}], None))
+    assert list(catalog.hf_records(1, pytest.fail)) == []
+    assert catalog.find_record(model_id) is not None
+    assert catalog.refresh(sources=("hf-text-audio",), max_hf=1)["imported"] == 0
+    assert [model["id"] for model in client.get("/api/models/export").json()] == ["org/kept"]
+
+
 def test_refresh_prunes_oversized_cached_and_analyzed_models(client, monkeypatch):
     catalog.save({"id": "org/old", "source": "Hugging Face", "parameters": 51_000_000})
     monkeypatch.setattr(catalog, "timm_names", lambda: ["too_large", "small_enough"])
@@ -848,11 +881,12 @@ def test_refresh_prunes_oversized_cached_and_analyzed_models(client, monkeypatch
     assert [(entry["id"], entry["parameters"]) for entry in entries] == [("timm/small_enough", 25_000_000)]
 
 
-def test_refresh_rejects_untagged_causal_language_model_before_analysis(client, monkeypatch):
+@pytest.mark.parametrize("architecture", ["LlamaForCausalLM", "GPT2LMHeadModel"])
+def test_refresh_rejects_untagged_causal_language_model_before_analysis(client, monkeypatch, architecture):
     monkeypatch.setattr(catalog, "hf_page", lambda *_: ([
         {"id": "org/untagged", "library_name": "transformers", "sha": "a" * 40},
     ], None))
-    monkeypatch.setattr(catalog, "hf_json", lambda _: {"model_type": "llama", "architectures": ["LlamaForCausalLM"]})
+    monkeypatch.setattr(catalog, "hf_json", lambda _: {"model_type": "decoder", "architectures": [architecture]})
     monkeypatch.setattr(catalog, "analyze_config", lambda _: pytest.fail("Must not analyze this LLM"))
     assert catalog.refresh(sources=("hf",))["errors"] == []
     assert client.get("/api/models/export").json() == []
@@ -1046,7 +1080,7 @@ def test_hub_batch_resumes_from_saved_rows_and_honors_deadline(client, monkeypat
 
 
 def test_targeted_refresh_resumes_untagged_transformers(client, monkeypatch):
-    def records(*args, targeted_only=False):
+    def records(*args, targeted_only=False, on_excluded=None):
         if not targeted_only:
             yield catalog.hf_record("org/untagged", {"library_name": "transformers", "sha": "a" * 40})
             yield catalog.hf_record("org/other", {"library_name": "unknown", "sha": "b" * 40})

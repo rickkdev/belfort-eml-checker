@@ -88,11 +88,14 @@ NON_EML_METADATA = GENERATIVE_TASKS | {
 }
 MAX_CATALOG_PARAMETERS = 50_000_000
 PARAMETER_HINT = re.compile(r"(?:^|[-_.])(?:[ae]|(\d+)x)?(\d+(?:\.\d+)?)([mb])(?=$|[-_.@])", re.I)
-GENERATIVE_ARCHITECTURE = re.compile(r"For(?:CausalLM|ImageTextToText)$", re.I)
+GENERATIVE_ARCHITECTURE = re.compile(r"(?:ForCausalLM|ForImageTextToText|LMHeadModel)$", re.I)
+ONNX_GPT2_PREFIXES = ("onnx/text/machine_comprehension/gpt-2/", "onnx/validated/text/machine_comprehension/gpt-2/")
 
 
 def catalog_candidate(record, *, tags=()):
     model_name = record["id"].rsplit("/", 1)[-1]
+    if record.get("source") == "ONNX Model Zoo" and record["id"].startswith(ONNX_GPT2_PREFIXES):
+        return False
     if (NON_EML_FORMAT.search(model_name) or GENERATIVE_ARCHITECTURE.search(model_name)
             or GENERATIVE_ARCHITECTURE.search(record.get("architecture") or "")):
         return False
@@ -685,8 +688,9 @@ def onnx_records():
             yield record
 
 
-def hf_records(limit, on_error, *, targeted_only=False):
+def hf_records(limit, on_error, *, targeted_only=False, on_excluded=None):
     seen = set()
+    excluded = set()
     focused = min(24, max(1, limit // 12)) if limit else 0
     listings = [
         ({"filter": "timm"}, min(500, limit // 3)),
@@ -715,10 +719,14 @@ def hf_records(limit, on_error, *, targeted_only=False):
                                       page_size=HF_PAGE_SIZE):
                 for item in page:
                     model_id = item.get("id") if isinstance(item, dict) else None
-                    if not isinstance(model_id, str) or not HUB_ID.fullmatch(model_id) or model_id in seen:
+                    if (not isinstance(model_id, str) or not HUB_ID.fullmatch(model_id)
+                            or model_id in seen or model_id in excluded):
                         continue
                     record = hf_record(model_id, item)
                     if not hf_catalog_candidate(record, item):
+                        excluded.add(model_id)
+                        if on_excluded is not None:
+                            on_excluded(record)
                         continue
                     seen.add(model_id)
                     yield record
@@ -734,9 +742,10 @@ def hf_records(limit, on_error, *, targeted_only=False):
                 break
 
 
-def discover(source, report_error, max_hf, max_timm):
+def discover(source, report_error, max_hf, max_timm, *, on_excluded=None):
     if source in {"hf", "hf-text-audio"}:
-        for record in hf_records(max_hf, report_error, targeted_only=source == "hf-text-audio"):
+        for record in hf_records(max_hf, report_error, targeted_only=source == "hf-text-audio",
+                                 on_excluded=on_excluded):
             yield record, hf_adapter(record["library_name"], record["task"])
     elif source == "onnx":
         for record in onnx_records():
@@ -853,7 +862,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
         if track:
             update_status(phase=f"Discovering {source}")
         try:
-            for record, adapter in discover(source, error, max_hf, max_timm):
+            for record, adapter in discover(source, error, max_hf, max_timm, on_excluded=delete_record):
                 if adapter:
                     preserve_analysis(record, find_record(record["id"], record["source"]))
                 if not catalog_candidate(record):
