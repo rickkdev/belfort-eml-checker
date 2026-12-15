@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import asdict, dataclass
 from importlib.metadata import PackageNotFoundError, version
-from inspect import signature
+from inspect import Parameter, signature
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Sequence, get_type_hints
@@ -88,10 +88,15 @@ def _secret_names(
                 and marker.__name__ == "Secret" for marker in getattr(hint, "__metadata__", ()))
         }
         if markers:
-            bound = signature(model.forward).bind(*args).arguments
-            if len(bound) != len(names):
+            sig = signature(model.forward)
+            bound = sig.bind(*args).arguments
+            parameters = [
+                param for param, value in bound.items()
+                for _ in range(len(value) if sig.parameters[param].kind == Parameter.VAR_POSITIONAL else 1)
+            ]
+            if len(parameters) != len(names):
                 return set(names)
-            annotated.update(exported for param, exported in zip(bound, names, strict=True)
+            annotated.update(exported for param, exported in zip(parameters, names, strict=True)
                              if param in markers)
     return annotated or set(names)
 

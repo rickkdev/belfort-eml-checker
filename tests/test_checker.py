@@ -139,6 +139,22 @@ def test_secret_annotation_matches_export_renamed_input(belfort):
     assert add.encrypted
 
 
+def test_secret_annotation_with_multiple_variadic_inputs(belfort):
+    from typing import Annotated
+
+    class Mixed(nn.Module):
+        def forward(self, secret: Annotated[torch.Tensor, belfort.Secret], *clear):
+            return secret + torch.nn.functional.max_pool1d(clear[0] + clear[1], 2)
+
+    sample = (torch.zeros(1, 2, 4), torch.zeros(1, 2, 8), torch.zeros(1, 2, 8))
+    report = check_model(Mixed().eval(), sample, local_compile=True)
+    _, pool, add = report.operations
+    assert not pool.encrypted and pool.status == "supported"
+    assert add.encrypted
+    assert report.local_compile.status == "accepted"
+    assert not report.local_compile.mismatches
+
+
 @pytest.mark.parametrize(("pool", "shape", "options", "expected"), [
     (nn.AvgPool1d, (1, 3, 8), {"padding": 1}, "unsupported"),
     (nn.AvgPool2d, (1, 3, 8, 8), {"padding": 1}, "unsupported"),
