@@ -63,6 +63,14 @@ def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeyp
     assert "↻ Refresh catalog" in response.text
 
 
+def test_method_explains_all_catalog_verdicts(client):
+    html = client.get("/").text
+    legend = html.split('<dl class="verdict-legend">')[1].split("</dl>")[0]
+    for label in ("No static blockers", "Needs approximation", "Known blockers", "Unknown operations", "Not analyzed"):
+        assert f"<dt>{label}</dt><dd>" in legend
+    assert "Test accuracy on real inputs." in legend
+
+
 def test_static_export_includes_frontend_and_public_reports(client, tmp_path, monkeypatch, capsys):
     model = {"id": "org/vision", "name": "Vision ✓", "task": "image-classification",
              "source": "Hugging Face", "verdict": "supported", "parameters": 100,
@@ -142,6 +150,14 @@ setImmediate(async () => {
   await vm.runInContext("load()", context);
   assert.doesNotMatch(get('#catalog').innerHTML, /Hugging Face model/);
   assert.equal(requests, 1);
+  await vm.runInContext(`catalogSnapshot().then(models => {
+    models.push({id:'timm/gelu', source:'timm', verdict:'needs-approximation', parameters:100});
+    return load();
+  })`, context);
+  assert.match(get('#catalog').innerHTML, /<details class="verdict-help"><summary[^>]*>Needs approximation/);
+  assert.match(get('#catalog').innerHTML, /Test accuracy on real inputs/);
+  await vm.runInContext("details('timm/gelu','timm')", context);
+  assert.match(get('#detail-content').innerHTML, /<p class="detail-approximation">Encrypted math/);
 });
 """
     subprocess.run([node, "-e", script, str(tmp_path)], check=True, capture_output=True, text=True)
