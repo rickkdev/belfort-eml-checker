@@ -261,3 +261,17 @@ def test_real_torchvision_graph_without_weights():
     assert result["implementation"].startswith("torchvision ")
     assert result["report"]["counts"]["unsupported"] > 0  # Stock max pooling is not silently fixed.
     assert result["report"]["local_compile"]["status"] == "not-requested"
+
+
+def test_local_sources_keep_provenance_and_fixture_labels(client, monkeypatch):
+    monkeypatch.setattr(catalog, "analyze_config", lambda _: {
+        "implementation": "installed-test-version", "report": {"verdict": "supported"},
+    })
+    entries = catalog.local_records()["imported"]
+    assert len(entries) == 26
+    resnet = next(m for m in entries if m["id"] == "torchvision/resnet18")
+    assert resnet["url"] == "https://pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html"
+    assert resnet["revision"] == "installed-test-version"
+    references = [m for m in entries if m["source"] == "Local reference"]
+    assert {m["task"] for m in references} == {"tabular", "time-series"}
+    assert all("Untrained" in m["note"] and m["downloads"] is None for m in references)

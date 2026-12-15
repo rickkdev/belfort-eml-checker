@@ -219,7 +219,7 @@ def local_records():
                   "source": "Local reference" if reference else "torchvision",
                   "task": {"tabular_mlp": "tabular", "sensor_cnn1d": "time-series"}.get(name, "image-classification"),
                   "url": "https://github.com/rickkdev/belfort-eml-checker" if reference else
-                         "https://pytorch.org/vision/stable/models/generated/" + name + ".html",
+                         "https://pytorch.org/vision/stable/models/generated/torchvision.models." + name + ".html",
                   "license": "MIT" if reference else "BSD-3-Clause", "checked_at": now(),
                   "verdict": "not-analyzed", "downloads": None}
         if reference:
