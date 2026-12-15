@@ -42,7 +42,7 @@ async function runImport(link){
     await load();
     if(link){clearFilters();const ids=data.imported.map(m=>m.id);if(ids.length===1){$('#search').value=ids[0];render();}}
     const checked=data.imported.filter(m=>m.report).length;
-    $('#import-feedback').textContent=`${data.imported.length} models imported · ${checked} locally analyzed · ${data.imported.length-checked} unverified.${data.errors.length?' '+data.errors.length+' could not be fetched: '+data.errors.map(e=>e.id).join(', '):''}${!data.imported.length?' No public timm models were found for this link.':''}`;
+    $('#import-feedback').textContent=`${data.imported.length} ${data.imported.length===1?'model':'models'} imported · ${checked} locally analyzed · ${data.imported.length-checked} unverified.${data.errors.length?' '+data.errors.length+' could not be fetched: '+data.errors.map(e=>e.id).join(', '):''}${!data.imported.length?' No public timm models were found for this link.':''}`;
   }catch(e){$('#import-feedback').className='error';$('#import-feedback').textContent=e.message;}
   finally{busy=false;$('#import-button').disabled=false;$('#refresh').disabled=false;}
 }
