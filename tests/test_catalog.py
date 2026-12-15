@@ -75,6 +75,17 @@ def test_method_explains_all_catalog_verdicts(client):
     assert "Encrypted execution was not tested." in html
 
 
+def test_catalog_header_identifies_belfort_eml_and_uses_local_logo(client):
+    header = client.get("/").text.split("<header>")[1].split("</header>")[0]
+    assert '<span class="byline">for Belfort Labs eML</span>' in header
+    logo_path = "/static/belfort-logo.svg"
+    assert header.index(f'<img src="{logo_path}"') < header.index("<span>Model atlas")
+    logo = client.get(logo_path)
+    assert logo.status_code == 200
+    assert logo.headers["content-type"] == "image/svg+xml"
+    assert logo.text.startswith("<svg ")
+
+
 def test_compatibility_tabs_start_with_all_models(client):
     html = client.get("/").text
     tabs = html.split('aria-label="Compatibility filter">')[1].split("</div>")[0]
