@@ -216,14 +216,14 @@ def check_model(
         if node.op not in {"call_function", "call_method", "call_module"}:
             continue
         rule = classify(node, encrypted)
+        if program.range_constraints and rule.status != "unknown":
+            rule = unknown("Belfort documents fixed input shapes, not symbolic export dimensions.", DOC)
         if node in encrypted:
             if rule.status == "needs-approximation":
                 approximation_ops += 1
                 depths[node] += APPROXIMATION_DEPTH
             elif _multiplication(node, rule.status):
                 depths[node] += MULTIPLICATION_DEPTH
-        if program.range_constraints and rule.status != "unknown":
-            rule = unknown("Belfort documents fixed input shapes, not symbolic export dimensions.", DOC)
         stack = node.meta.get("nn_module_stack") or {}
         layer = list(stack.values())[-1][0] if stack else ""
         operations.append(Operation(

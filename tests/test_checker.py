@@ -77,6 +77,17 @@ def test_fhe_cost_counts_linear_matmul_and_convolution_but_not_plaintext():
     assert (estimate.approximation_ops, estimate.sequential_depth, estimate.bootstrap_risk) == (0, 3, "low")
 
 
+def test_symbolic_export_does_not_count_unknown_approximations():
+    model = nn.ReLU().eval()
+    sample = torch.ones(2, 4)
+    program = torch.export.export(model, (sample,), dynamic_shapes=({0: torch.export.Dim("batch")},))
+
+    report = check_model(program)
+    assert report.verdict == "unknown"
+    assert report.fhe_cost.approximation_ops == 0
+    assert report.fhe_cost.sequential_depth == 0
+
+
 @pytest.mark.parametrize("variant", ["mlp", "lola"])
 def test_belfort_mnist_examples(variant, belfort, monkeypatch):
     monkeypatch.setenv("BELFORT_MNIST_VARIANT", variant)
