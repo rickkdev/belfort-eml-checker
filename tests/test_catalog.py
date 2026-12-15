@@ -140,6 +140,18 @@ def test_library_and_tag_listing_filters_are_combined(monkeypatch):
     assert calls[0]["filter"] == ["license:mit", "timm"]
 
 
+@pytest.mark.parametrize("task,kind", [
+    ("image-classification", "image"), ("object-detection", "image"),
+    ("tabular-classification", "tabular"), ("tabular-regression", "tabular"),
+    ("time-series-forecasting", "time-series"), ("time-series", "time-series"),
+    ("tabular", "tabular"), ("text-generation", "other"),
+])
+def test_hub_tasks_map_to_input_filters(client, task, kind):
+    catalog.save({"id": "org/model", "task": task})
+    model = client.get("/api/models").json()["models"][0]
+    assert model["input_type"] == kind
+
+
 def test_invalid_link_and_busy_import(client):
     assert client.post("/api/import", json={"link": "https://localhost/a/b"}).status_code == 400
     with catalog.LOCK:

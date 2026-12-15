@@ -37,6 +37,18 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def input_type(task):
+    if task in {"image-classification", "zero-shot-image-classification", "object-detection",
+                "zero-shot-object-detection", "image-segmentation", "depth-estimation",
+                "image-feature-extraction", "image-to-image", "mask-generation", "keypoint-detection"}:
+        return "image"
+    if task in {"tabular", "tabular-classification", "tabular-regression"}:
+        return "tabular"
+    if task in {"time-series", "time-series-forecasting"}:
+        return "time-series"
+    return "other"
+
+
 def connect():
     DB.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB)
@@ -46,7 +58,8 @@ def connect():
 
 def records():
     with connect() as conn:
-        return [json.loads(row[0]) for row in conn.execute("SELECT data FROM models ORDER BY id")]
+        models = [json.loads(row[0]) for row in conn.execute("SELECT data FROM models ORDER BY id")]
+    return [{**model, "input_type": input_type(model.get("task"))} for model in models]
 
 
 def save(record):
@@ -165,6 +178,7 @@ def inspect_model(model_id):
               "likes": info.get("likes", 0), "task": info.get("pipeline_tag", "unlisted"),
               "license": (info.get("cardData") or {}).get("license", "not listed"),
               "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed"}
+    record["input_type"] = input_type(record["task"])
     if info.get("library_name") != "timm":
         record["note"] = "Metadata only. This Hub library has no local architecture adapter; compatibility is unverified."
     elif not re.fullmatch(r"[a-f0-9]{40}", info.get("sha", "")):
