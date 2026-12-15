@@ -56,7 +56,7 @@ def test_revision_pinned_config_only_passes_structural_fields(client, monkeypatc
             return {"library_name": "timm", "sha": "b" * 40}
         return {"architecture": "resnet18", "num_classes": 1000,
                 "pretrained_cfg": {"input_size": [3, 224, 224], "url": "https://evil.test"},
-                "trust_remote_code": True, "model_args": {"arbitrary": 123}}
+                "trust_remote_code": True}
 
     def analyze(serialized):
         assert json.loads(serialized) == {"architecture": "resnet18", "num_classes": 1000,
@@ -69,6 +69,18 @@ def test_revision_pinned_config_only_passes_structural_fields(client, monkeypatc
     model = client.post("/api/import", json={"link": "timm/resnet18"}).json()["imported"][0]
     assert model["verdict"] == "unsupported"
     assert paths[-1] == "timm/resnet18/raw/" + "b" * 40 + "/config.json"
+
+
+def test_custom_architecture_args_are_not_default_graph_verdicts(client, monkeypatch):
+    def metadata(path):
+        if path.startswith("api/models/"):
+            return {"library_name": "timm", "sha": "b" * 40}
+        return {"architecture": "repvgg_a0", "model_args": {"global_pool": "max"}}
+    monkeypatch.setattr(catalog, "hf_json", metadata)
+    monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Custom graph must not use default architecture"))
+    model = client.post("/api/import", json={"link": "org/custom"}).json()["imported"][0]
+    assert model["verdict"] == "not-analyzed"
+    assert "custom" in model["note"].lower()
 
 
 def test_listing_and_collection_are_bounded(monkeypatch):

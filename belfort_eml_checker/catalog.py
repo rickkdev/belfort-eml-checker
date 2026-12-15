@@ -122,10 +122,15 @@ def inspect_model(model_id):
         try:
             config = hf_json(model_id + "/raw/" + info["sha"] + "/config.json")
             record["architecture"] = config.get("architecture", "unlisted")
+            if config.get("model_args"):
+                record["note"] = "Custom model_args change the default graph. This configuration is not analyzed."
+                save(record)
+                return record
             # Only use the structural fields; never pass model kwargs from the Hub.
+            pretrained = config.get("pretrained_cfg", config)
             structural = {"architecture": config.get("architecture"),
-                          "num_classes": config.get("num_classes", 1000),
-                          "pretrained_cfg": {"input_size": config.get("pretrained_cfg", {}).get("input_size", [3, 224, 224])}}
+                          "num_classes": config.get("num_classes", pretrained.get("num_classes", 1000)),
+                          "pretrained_cfg": {"input_size": pretrained.get("input_size", [3, 224, 224])}}
             result = analyze_config(json.dumps(structural, sort_keys=True))
             if "error" in result:
                 record["note"] = result["error"]
