@@ -89,6 +89,9 @@ def _secret_names(
         }
         if markers:
             sig = signature(model.forward)
+            if any(param.kind == Parameter.VAR_POSITIONAL and param.name in markers
+                   for param in sig.parameters.values()):
+                return set(names)
             bound = sig.bind(*args).arguments
             parameters = [
                 param for param, value in bound.items()

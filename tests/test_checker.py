@@ -155,6 +155,21 @@ def test_secret_annotation_with_multiple_variadic_inputs(belfort):
     assert not report.local_compile.mismatches
 
 
+def test_variadic_secret_annotation_does_not_make_other_inputs_plaintext(belfort):
+    from typing import Annotated
+
+    class Mixed(nn.Module):
+        def forward(self, clear, *args: Annotated[torch.Tensor, belfort.Secret]):
+            return torch.nn.functional.max_pool1d(clear, 2) + args[0] + args[1]
+
+    sample = (torch.zeros(1, 2, 8), torch.zeros(1, 2, 4), torch.zeros(1, 2, 4))
+    report = check_model(Mixed().eval(), sample, local_compile=True)
+    pool = report.operations[0]
+    assert pool.encrypted and pool.status == "unsupported"
+    assert report.local_compile.status == "error"
+    assert "'args' is not a user input" in report.local_compile.detail
+
+
 @pytest.mark.parametrize(("pool", "shape", "options", "expected"), [
     (nn.AvgPool1d, (1, 3, 8), {"padding": 1}, "unsupported"),
     (nn.AvgPool2d, (1, 3, 8, 8), {"padding": 1}, "unsupported"),
