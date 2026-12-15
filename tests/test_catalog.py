@@ -66,9 +66,13 @@ def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeyp
 def test_method_explains_all_catalog_verdicts(client):
     html = client.get("/").text
     legend = html.split('<dl class="verdict-legend">')[1].split("</dl>")[0]
-    for label in ("No static blockers", "Needs approximation", "Known blockers", "Unknown operations", "Not analyzed"):
+    for label in ("No static blockers", "Needs approximation", "Known blockers", "Unknown operations", "Not verifiable"):
         assert f"<dt>{label}</dt><dd>" in legend
     assert "Test accuracy on real inputs." in legend
+    assert "custom Python code" in legend and "do not execute repository code or download weights" in legend
+    assert ">Passes static check</button>" in html
+    assert "<strong>Passes static check</strong> includes graphs with no unsupported or unknown operations." in html
+    assert "Encrypted execution was not tested." in html
 
 
 def test_static_export_includes_frontend_and_public_reports(client, tmp_path, monkeypatch, capsys):
@@ -107,6 +111,12 @@ def test_static_frontend_renders_without_an_api(client, tmp_path):
     for source, verdict in [("timm", "supported"), ("Hugging Face", "not-analyzed")]:
         catalog.save({"id": "timm/resnet", "source": source, "verdict": verdict, "parameters": 100,
                       "name": source + " model", "task": "image-classification"})
+    catalog.save({"id": "hub/liked", "source": "Hugging Face", "name": "Liked model", "task": "image-classification",
+                  "verdict": "not-analyzed", "likes": 31, "downloads": 10, "author": "Publisher",
+                  "license": ["mit", "<custom>"], "last_modified": "2025-01-02T00:00:00Z"})
+    catalog.save({"id": "hub/current", "source": "Hugging Face", "name": "Current model",
+                  "task": "image-classification", "verdict": "not-analyzed", "likes": 0, "downloads": 50,
+                  "last_modified": "2025-02-01T00:00:00Z"})
     catalog.export_static(tmp_path)
     script = r"""
 const assert = require('node:assert/strict');
@@ -117,7 +127,7 @@ const elements = new Map();
 const document = {
   querySelector(id) {
     if (!elements.has(id)) elements.set(id, {value: '', addEventListener() {}, setAttribute() {}, textContent: '',
-      replaceChildren() {}, toggleAttribute() {}, showModal() {this.open=true;}});
+      replaceChildren(value) {this.textContent=value;}, toggleAttribute() {}, showModal() {this.open=true;}});
     return elements.get(id);
   },
   querySelectorAll: () => []
@@ -138,7 +148,8 @@ setImmediate(async () => {
   assert.equal(get('#load-error').hidden, true, get('#load-error').textContent);
   assert.match(get('#catalog').innerHTML, /timm model/);
   assert.doesNotMatch(get('#catalog').innerHTML, /Hugging Face model/);
-  assert.equal(get('#stat-total').textContent, '2');
+  assert.equal(get('#stat-total').textContent, '4');
+  assert.doesNotMatch(get('#catalog').innerHTML, /HF likes|downloads \/ month|model-details-meta/);
   assert.equal(get('#refresh').hidden, true);
   assert.equal(get('#static-catalog-notice').hidden, false);
   await vm.runInContext("details('timm/resnet','timm')", context);
@@ -146,7 +157,33 @@ setImmediate(async () => {
   assert.match(get('#detail-content').innerHTML, /No static blockers/);
   await vm.runInContext("filter='all'; load()", context);
   assert.match(get('#catalog').innerHTML, /Hugging Face model/);
+  assert.doesNotMatch(get('#catalog').innerHTML, /Current model/);
+  get('#size').value='all';
+  get('#source').value='Hugging Face';
+  get('#task').value='image';
+  for (const [sort, names] of [
+    ['downloads', ['Current model', 'Liked model', 'Hugging Face model']],
+    ['likes', ['Liked model', 'Current model', 'Hugging Face model']],
+    ['last_modified', ['Current model', 'Liked model', 'Hugging Face model']]
+  ]) {
+    get('#sort').value=sort;
+    await vm.runInContext("load()", context);
+    assert.deepEqual([...get('#catalog').innerHTML.matchAll(/<h3>(.*?)<\/h3>/g)].map(match=>match[1]), names);
+  }
+  assert.match(get('#catalog').innerHTML, /★<\/span> 0<\/strong>HF likes/);
+  assert.match(get('#catalog').innerHTML, /Publisher \/ architecture not identified/);
+  assert.match(get('#catalog').innerHTML, /Not verifiable/);
+  assert.match(get('#catalog').innerHTML, /IMAGE CLASSIFICATION/);
+  assert.match(get('#catalog').innerHTML, /mit, &lt;custom&gt;/);
+  assert.match(get('#catalog').innerHTML, /<time datetime="2025-02-01T00:00:00Z">Feb 1, 2025<\/time>/);
+  for (const value of ['unverified', 'not-verifiable']) {
+    await vm.runInContext(`filter='${value}'; load()`, context);
+    assert.match(get('#catalog').innerHTML, /Current model/);
+    assert.equal(get('#stat-unverified').textContent, '3');
+  }
+  await vm.runInContext("filter='all'", context);
   get('#source').value='timm';
+  get('#task').value='all';
   await vm.runInContext("load()", context);
   assert.doesNotMatch(get('#catalog').innerHTML, /Hugging Face model/);
   assert.equal(requests, 1);
@@ -210,7 +247,8 @@ def test_rejects_untrusted_or_non_root_links(link):
 @pytest.mark.parametrize("library_name", ["transformers", "tabpfn", "chronos-forecasting"])
 def test_import_non_timm_is_never_marked_compatible(client, monkeypatch, library_name):
     monkeypatch.setattr(catalog, "hf_json", lambda *args: {
-        "library_name": library_name, "sha": "a" * 40, "downloads": 19,
+        "library_name": library_name, "sha": "a" * 40, "downloads": 19, "likes": 0, "author": "org",
+        "lastModified": "2025-01-01T12:00:00Z", "cardData": {"license": "mit"},
     })
     monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Must not construct remote models"))
     response = client.post("/api/import", json={"link": "https://huggingface.co/org/tiny"})
@@ -218,6 +256,8 @@ def test_import_non_timm_is_never_marked_compatible(client, monkeypatch, library
     assert model["library_name"] == library_name
     assert model["verdict"] == "not-analyzed"
     assert "report" not in model
+    assert (model["downloads"], model["likes"], model["author"], model["last_modified"], model["license"]) == (
+        19, 0, "org", "2025-01-01T12:00:00Z", "mit")
     assert client.get("/api/models").json()["models"] == [model]
 
 
@@ -243,6 +283,21 @@ def test_revision_pinned_config_only_passes_structural_fields(client, monkeypatc
     model = client.post("/api/import", json={"link": "timm/resnet18"}).json()["imported"][0]
     assert model["verdict"] == "unsupported"
     assert paths[-1] == "timm/resnet18/raw/" + "b" * 40 + "/config.json"
+
+
+def test_hub_custom_python_is_reported_without_executing_it(client, monkeypatch):
+    def hub_json(path):
+        if path == "api/models/org/custom":
+            return {"library_name": "transformers", "pipeline_tag": "text-classification", "sha": "a" * 40}
+        assert path == "org/custom/raw/" + "a" * 40 + "/config.json"
+        return {"model_type": "bert", "auto_map": {"AutoModel": "custom.CustomModel"}}
+
+    monkeypatch.setattr(catalog, "hf_json", hub_json)
+    monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Must not analyze custom repository code"))
+    model = client.post("/api/import", json={"link": "https://huggingface.co/org/custom"}).json()["imported"][0]
+    assert model["verdict"] == "not-analyzed"
+    assert model["note"] == "This configuration declares custom Python code. Repository code is not executed."
+    assert "report" not in model
 
 
 def test_config_redirect_cannot_request_weights(monkeypatch):
@@ -518,7 +573,9 @@ def test_refresh_grows_discovery_and_keeps_partial_results(client, monkeypatch):
     def listing(path, params):
         calls.append((path, params))
         if params and params.get("filter") == "timm":
-            return [{"id": "timm/variant", "library_name": "timm", "sha": "a" * 40}], None
+            assert {"likes", "downloads", "author", "lastModified"} <= set(params["expand[]"])
+            return [{"id": "timm/variant", "library_name": "timm", "sha": "a" * 40, "likes": 5,
+                     "author": "timm", "lastModified": "2025-01-01T12:00:00Z"}], None
         if params and params.get("pipeline_tag"):
             return [], None
         page = int(path.split("=")[-1]) if "cursor" in path else 1
@@ -542,6 +599,9 @@ def test_refresh_grows_discovery_and_keeps_partial_results(client, monkeypatch):
     assert len(result["errors"]) == 1
     assert all("author" not in params for _, params in calls if params)
     assert client.get("/api/models/org/model-1-0").json()["license"] == "mit"
+    variant = client.get("/api/models/timm/variant").json()
+    assert (variant["likes"], variant["author"], variant["last_modified"]) == (5, "timm", "2025-01-01T12:00:00Z")
+    assert variant["downloads"] is None
 
 
 def test_installed_timm_uses_bounded_worker_and_reuses_analysis(client, monkeypatch):
@@ -598,6 +658,7 @@ def test_hub_config_rate_limit_defers_remaining_analysis(client, monkeypatch):
     assert len(calls) == len(result["errors"]) == 1
     assert result["imported"] == 3 and result["analyzed"] == result["processed"] == 0
     assert client.get("/api/models?filter=unverified").json()["total"] == 3
+    assert client.get("/api/models?filter=not-verifiable").json()["total"] == 3
 
 
 @pytest.mark.parametrize("status", [200, 307, 429])
@@ -962,7 +1023,8 @@ def test_model_queries_and_full_detail_at_scale(client):
     listing = client.get("/api/models", params={"page": 2}).json()
     assert listing["models"][0]["id"] == "org/model-2551"
     assert (listing["total"], listing["page"], listing["page_size"], listing["total_pages"]) == (2600, 2, 48, 55)
-    assert listing["stats"] == {"total": 2600, "candidates": 1300, "blocked": 650, "unverified": 650}
+    assert listing["stats"] == {"total": 2600, "candidates": 1300, "blocked": 650,
+                                "unverified": 650, "not_verifiable": 650}
     assert listing["sources"] == ["Hugging Face", "timm"]
     assert listing["latest_checked_at"] == "2026-12-15T11:00:00+00:00"
     params = {"q": "nEeDlE", "source": "timm", "input_type": "image", "filter": "candidates",
@@ -977,6 +1039,9 @@ def test_model_queries_and_full_detail_at_scale(client):
     assert client.get("/api/models", params={"page": 9999}).json()["page"] == 55
     assert client.get("/api/models", params={"q": "%"}).json()["total"] == 0
     assert client.get("/api/models", params={"filter": "unverified", "input_type": "text"}).json()["total"] == 650
+    query = {"filter": "not-verifiable", "input_type": "text"}
+    assert (client.get("/api/models/export", params=query).json()
+            == client.get("/api/models/export", params={**query, "filter": "unverified"}).json())
     assert client.get("/api/models/missing/model").status_code == 404
     for field, value in (("page", 0), ("page_size", 1000), ("sort", "invalid"), ("size", "-1")):
         assert client.get("/api/models", params={field: value}).status_code == 422
@@ -998,22 +1063,22 @@ def test_name_sort_uses_displayed_name_before_model_path(client):
     assert [m["id"] for m in models] == [records[0][0]]
 
 
-@pytest.mark.parametrize("has_source_filters", [False, True], ids=["PR2", "PR3"])
-def test_prior_html_new_script_loads_catalog(has_source_filters):
+@pytest.mark.parametrize("extra_ids", ["", "source task", "source task stat-unverified pagination previous-page next-page page-info"],
+                         ids=["PR2", "PR3", "pre-HF-metadata"])
+def test_prior_html_new_script_loads_catalog(extra_ids):
     node = shutil.which("node")
     if not node:
         pytest.skip("The cached-page regression requires Node")
     # PR #2 and #3 share these elements; only PR #3 has source and task filters.
     ids = ("stat-total stat-candidates stat-blocked result-count catalog updated search size sort "
            "load-error import-form import-button import-feedback refresh close-details details export")
-    if has_source_filters:
-        ids += " source task"
+    ids += " " + extra_ids if extra_ids else ""
     script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const elements = Object.fromEntries(process.argv[2].split(' ').map(id => [
-  '#' + id, {value: '', addEventListener() {}, setAttribute() {}, textContent: ''}
+  '#' + id, {value: '', addEventListener() {}, setAttribute() {}, textContent: '', replaceChildren() {}, toggleAttribute() {}}
 ]));
 const document = {querySelector: id => elements[id] ?? null, querySelectorAll: () => []};
 const fetch = async url => {
@@ -1030,3 +1095,26 @@ setImmediate(() => {
 });
 """
     subprocess.run([node, "-e", script, str(catalog.WEB / "app.js"), ids], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("sort,first", [("likes", "org/liked"), ("last_modified", "org/current")])
+def test_hub_metadata_sort_applies_filters_before_pagination_and_export(client, sort, first):
+    hub = {"source": "Hugging Face", "task": "image-classification", "verdict": "not-analyzed"}
+    for model_id, likes, modified in (
+        ("org/liked", 31, "2025-01-02T00:00:00Z"),
+        ("org/current", 0, "2025-02-01T00:00:00Z"),
+        ("org/unknown", None, None),
+    ):
+        catalog.save({**hub, "id": model_id, "likes": likes, "last_modified": modified})
+    catalog.save({**hub, "id": "org/excluded", "task": "text-classification", "likes": 900,
+                  "last_modified": "2026-01-01T00:00:00Z"})
+    catalog.save({"id": "timm/no-metadata", "source": "timm", "task": "image-classification"})
+    params = {"sort": sort, "input_type": "image", "source": "Hugging Face"}
+    page = client.get("/api/models", params={**params, "page_size": 1}).json()
+    assert page["total"] == 3
+    assert page["models"][0]["id"] == first
+    last = client.get("/api/models", params={**params, "page_size": 1, "page": 3}).json()
+    assert last["models"][0]["id"] == "org/unknown"
+    exported = client.get("/api/models/export", params=params).json()
+    assert [m["id"] for m in exported] == [
+        first, "org/current" if first == "org/liked" else "org/liked", "org/unknown"]

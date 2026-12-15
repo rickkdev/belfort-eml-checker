@@ -157,6 +157,9 @@ def public_record(record, *, full=False):
     model = {**record}
     model["input_type"] = model_input_type(model)
     model.pop("_analysis_key", None)
+    if model.get("note"):
+        model["note"] = model["note"].replace("compatibility is unverified", "compatibility could not be verified").replace(
+            "this model remains unverified", "this model could not be verified")
     if not full and model.get("report"):
         model["report"] = {key: value for key, value in model["report"].items() if key != "operations"}
     return model
@@ -189,7 +192,7 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
             params.append(value)
     if verdict == "candidates":
         clauses.append("verdict IN ('supported', 'needs-approximation')")
-    elif verdict == "unverified":
+    elif verdict in {"not-verifiable", "unverified"}:
         clauses.append("verdict IN ('not-analyzed', 'unknown')")
     elif verdict != "all":
         clauses.append("verdict=?")
@@ -200,9 +203,10 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
         clauses.append("parameters <= ?")
         params.append(int(size) * 1_000_000)
     order = {"name": "display_name(data, model_id)", "parameters": "parameters ASC NULLS LAST",
-             "downloads": "downloads DESC NULLS LAST"}.get(sort)
+             "downloads": "downloads DESC NULLS LAST", "likes": "json_extract(data, '$.likes') DESC NULLS LAST",
+             "last_modified": "julianday(json_extract(data, '$.last_modified')) DESC NULLS LAST"}.get(sort)
     if order is None:
-        raise HTTPException(422, "Use downloads, parameters, or name for sorting.")
+        raise HTTPException(422, "Use downloads, likes, last_modified, parameters, or name for sorting.")
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with connect() as conn:
         if sort == "name":
@@ -223,8 +227,10 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
             FROM models
         """).fetchone()
         sources = [row[0] for row in conn.execute("SELECT DISTINCT source FROM models WHERE source IS NOT NULL ORDER BY source")]
+    stats = dict(zip(("total", "candidates", "blocked", "not_verifiable"), counts))
+    stats["unverified"] = stats["not_verifiable"]
     return {"models": models, "total": total, "page": page, "page_size": page_size,
-            "total_pages": total_pages, "stats": dict(zip(("total", "candidates", "blocked", "unverified"), counts)),
+            "total_pages": total_pages, "stats": stats,
             "sources": sources, "latest_checked_at": counts[-1], "scrape": scrape_status(), "scope": SCOPE}
 
 
@@ -402,13 +408,14 @@ def hf_record(model_id, info):
                         if isinstance(tag, str) and tag.startswith("license:")), "not listed")
     task = info.get("pipeline_tag") or "unlisted"
     return {"id": model_id, "url": "https://huggingface.co/" + model_id,
-            "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads", 0),
-            "likes": info.get("likes", 0), "task": task, "input_type": input_type(task),
+            "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads"),
+            "likes": info.get("likes"), "author": info.get("author"), "last_modified": info.get("lastModified"),
+            "task": task, "input_type": input_type(task),
             "license": (info.get("cardData") or {}).get("license", license_tag),
             "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed",
             "note": ("Metadata only. This Hub revision has not been screened locally."
                      if hf_adapter(info.get("library_name"), task) else
-                     "Metadata only. This Hub library has no local architecture adapter; compatibility is unverified.")}
+                     "Metadata only. This Hub library has no local architecture adapter.")}
 
 
 def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
@@ -422,9 +429,12 @@ def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
     try:
         config = hf_json(model_id + "/raw/" + revision + "/config.json")
         if adapter == "transformers":
+            uses_custom_code = isinstance(config, dict) and config.get("auto_map")
             if (not isinstance(config, dict) or not isinstance(config.get("model_type"), str)
-                    or config.get("auto_map") or len(json.dumps(config)) > 16_000):
-                record["note"] = "This configuration requires custom code or exceeds the analyzer's bounds."
+                    or uses_custom_code or len(json.dumps(config)) > 16_000):
+                record["note"] = ("This configuration declares custom Python code. Repository code is not executed."
+                                  if uses_custom_code else
+                                  "This configuration lacks a native model type or exceeds the analyzer's bounds.")
                 record["_analysis_key"] = key
                 return False, False
             checked, failed = apply_analysis(record, {"source": adapter, "config": config,
@@ -459,7 +469,7 @@ def apply_analysis(record, config, key):
     try:
         result = analyze_config(json.dumps(config, sort_keys=True))
     except (subprocess.TimeoutExpired, TimeoutError):
-        record["note"] = "Analysis reached a time limit; this model remains unverified."
+        record["note"] = "Analysis reached a time limit; this model could not be verified."
         return False, True
     except ValueError as exc:
         record["note"] = f"Local analysis unavailable: {exc}"
@@ -595,7 +605,8 @@ def hf_records(limit, on_error, *, targeted_only=False):
         if not quota or (targeted_only and filters.get("pipeline_tag") not in AUDIO_TASKS | TEXT_TASKS):
             continue
         params = {"sort": "downloads", "direction": -1, "limit": min(HF_PAGE_SIZE, quota),
-                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags"], **filters}
+                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags", "author",
+                               "lastModified"], **filters}
         try:
             remaining = quota
             for page in listing_pages(params, pages=(quota + HF_PAGE_SIZE - 1) // HF_PAGE_SIZE + 3,

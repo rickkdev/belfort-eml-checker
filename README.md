@@ -162,7 +162,7 @@ Use `--sources hf-text-audio` to discover more text and audio entries and contin
 screening already saved models. Each text/audio pass has a 180-second budget,
 and each graph worker has a 75-second timeout (or less if the pass is ending).
 Transformers workers also have a 2 GiB virtual-memory ceiling. On systems that
-cannot enforce it, Transformers entries stay unverified.
+cannot enforce it, those Transformers entries appear under **Not verifiable**.
 
 To publish the saved catalog without a Python server, export a read-only snapshot:
 
@@ -188,7 +188,7 @@ it outside a deployment directory. No shared/private credentials are required.
 The server binds to loopback by default. For an authenticated hosting proxy,
 use `--host 0.0.0.0`; the catalog has shared edits, not per-user accounts.
 
-**Candidates** have no static unsupported or unknown operations. Approximation
+**Passes static check** means the locally checked graph had no unsupported or unknown operations. Approximation
 targets still need calibration and held-out accuracy validation. Trained-model
 equivalence, local MLIR compilation, packing, CKKS depth, encrypted performance,
 and bootstrapping are **not verified**. A fixed architecture can have several
