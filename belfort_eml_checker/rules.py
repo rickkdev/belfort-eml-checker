@@ -1,6 +1,7 @@
 """Conservative ATen rules for the Belfort ML 0.3.0 frontend."""
 
 from dataclasses import dataclass
+from operator import getitem
 
 from torch.fx import Node
 
@@ -45,6 +46,9 @@ MAX_POOL = {
 SOFTMAX = {"softmax", "_softmax", "log_softmax", "_log_softmax"}
 INDEXING = {"index", "index_select", "gather", "take", "take_along_dim"}
 TRANSPOSED = {"conv_transpose1d", "conv_transpose2d", "conv_transpose3d"}
+FIXED_SPLITS = {"split", "split_with_sizes", "chunk", "unbind"}
+FIXED_SLICE = Rule("supported", "Fixed tensor slices and reshapes require no encrypted indexing.", f"{DOC}; {LINALG}")
+BROADCAST = Rule("supported", "Fixed-shape expansion broadcasts values without tensor indexing.", f"{DOC}; {LINALG}")
 
 
 def unknown(reason: str, source: str = LINALG) -> Rule:
@@ -70,11 +74,35 @@ def exact_multiplicative_variant(node: Node, op: str) -> bool:
     if op == "pow":
         exponent = arg(node, "exponent", 1)
         return isinstance(arg(node, "self", 0), Node) and type(exponent) is int and exponent == 2
+    if op == "addcmul":
+        value = arg(node, "value", 3, 1)
+        return type(value) in (int, float) and value == 1 and all(
+            isinstance(tensor, Node) and getattr(tensor.meta.get("val"), "is_floating_point", lambda: False)()
+            for tensor in (arg(node, "self", 0), arg(node, "tensor1", 1), arg(node, "tensor2", 2))
+        )
     return False
 
 
 def shape(value):
     return getattr(value.meta.get("val"), "shape", None) if isinstance(value, Node) else None
+
+
+def fixed_shape(value) -> bool:
+    dims = shape(value)
+    return dims is not None and all(type(dim) is int and dim > 0 for dim in dims)
+
+
+def fixed_split(node: Node, op: str) -> bool:
+    if not fixed_shape(arg(node, "self", 0)):
+        return False
+    if op == "unbind":
+        return type(arg(node, "dim", 1, 0)) is int
+    if type(arg(node, "dim", 2, 0)) is not int:
+        return False
+    sizes = arg(node, node.target._schema.arguments[1].name, 1)
+    if isinstance(sizes, (tuple, list)):
+        return all(type(size) is int and size > 0 for size in sizes)
+    return type(sizes) is int and sizes > 0
 
 
 def reduction(node: Node, op: str) -> Rule:
@@ -132,6 +160,14 @@ def transposed_convolution() -> Rule:
 
 
 def classify(node: Node, encrypted: set[Node]) -> Rule:
+    if node.target is getitem:
+        parent, index = node.args
+        if isinstance(parent, Node) and type(index) is int:
+            parent_schema = getattr(parent.target, "_schema", None)
+            if parent_schema is not None and parent_schema.name.startswith("aten::"):
+                op = parent_schema.name.removeprefix("aten::")
+                if op in FIXED_SPLITS and fixed_split(parent, op):
+                    return FIXED_SLICE
     target = getattr(node.target, "_schema", None)
     if target is None or not target.name.startswith("aten::"):
         return unknown("Not an ATen op with a verified Belfort lowering.")
@@ -151,6 +187,13 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
             "Softmax/log_softmax can lower to indexed Linalg, rejected even on plaintext.",
             "Return logits and run the same softmax/log_softmax after decryption if terminal.",
             "No model accuracy loss for identical terminal post-processing, apart from CKKS error.",
+            INDEXED, "linalg.softmax",
+        )
+    if op == "scaled_dot_product_attention":
+        return unsupported(
+            "Scaled dot-product attention applies softmax to its scores, which can lower to indexed Linalg.",
+            "Choose a softmax-free attention architecture and validate the replacement.",
+            "Changing the attention mechanism can require retraining.",
             INDEXED, "linalg.softmax",
         )
     if op.startswith(("upsample_", "_upsample_")):
@@ -232,6 +275,12 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
         if isinstance(weight, Node) and weight in encrypted:
             return unknown("The supported nn.Linear case uses plaintext weights.")
     if op in EXACT or op == "square":
+        return SUPPORTED
+    if op in FIXED_SPLITS and fixed_split(node, op):
+        return FIXED_SLICE
+    if op in {"expand", "expand_as"} and fixed_shape(arg(node, "self", 0)) and fixed_shape(node):
+        return BROADCAST
+    if op == "addcmul" and exact_multiplicative_variant(node, op):
         return SUPPORTED
     if op in ELEMENTWISE:
         if not secret:

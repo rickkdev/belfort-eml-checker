@@ -264,6 +264,47 @@ def test_unknown_does_not_become_supported_after_local_acceptance(belfort):
     assert "Static unknowns" in report.local_compile.detail
 
 
+@pytest.mark.parametrize(("op", "apply"), [
+    ("split", lambda x: x.split(2, dim=-1)[0]),
+    ("split_with_sizes", lambda x: x.split([2, 2], dim=-1)[0]),
+    ("chunk", lambda x: x.chunk(2, dim=-1)[0]),
+    ("unbind", lambda x: x.unbind(dim=-1)[0]),
+    ("expand", lambda x: x.expand(3, -1)),
+    ("expand_as", lambda x: x.expand_as(torch.ones(3, 4))),
+])
+def test_fixed_slice_and_broadcast_ops(op, apply):
+    class Model(nn.Module):
+        def forward(self, x):
+            return apply(x)
+
+    report = check_model(Model().eval(), torch.ones(1, 4))
+    operation = next(entry for entry in report.operations if entry.op.startswith(f"aten.{op}."))
+    assert operation.status == "supported"
+    projections = {entry.status for entry in report.operations if entry.op == str(operator.getitem)}
+    assert projections == (set() if op.startswith("expand") else {"supported"})
+
+
+@pytest.mark.parametrize(("value", "status", "depth"), [(1, "supported", 1), (2, "unknown", 0)])
+def test_addcmul_unit_scale(value, status, depth):
+    class Model(nn.Module):
+        def forward(self, x):
+            return torch.addcmul(x, x, x, value=value)
+
+    report = check_model(Model().eval(), torch.ones(1, 4))
+    assert report.verdict == status
+    assert report.fhe_cost.sequential_depth == depth
+
+
+def test_scaled_dot_product_attention_is_blocked():
+    class Model(nn.Module):
+        def forward(self, x):
+            return torch.nn.functional.scaled_dot_product_attention(x, x, x)
+
+    report = check_model(Model().eval(), torch.ones(1, 1, 4, 4))
+    assert report.verdict == "unsupported"
+    assert "softmax" in report.operations[0].reason
+
+
 def test_local_mismatch(belfort, monkeypatch):
     def compile_model(*args, **kwargs):
         raise belfort.CompileError(
