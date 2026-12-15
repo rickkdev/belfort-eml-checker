@@ -46,11 +46,15 @@ def analyze(config: dict) -> dict:
     torch.manual_seed(0)
     if source == "timm":
         # Check size without allocating weights for large architectures.
-        with torch.device("meta"):
-            probe = timm.create_model(architecture, pretrained=False, num_classes=classes)
-        if sum(p.numel() for p in probe.parameters()) > 15_000_000:
-            raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
-        del probe
+        try:
+            with torch.device("meta"):
+                probe = timm.create_model(architecture, pretrained=False, num_classes=classes)
+        except (RuntimeError, NotImplementedError):
+            pass
+        else:
+            if sum(p.numel() for p in probe.parameters()) > 15_000_000:
+                raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+            del probe
         torch.manual_seed(0)
         model = timm.create_model(architecture, pretrained=False, num_classes=classes)
         implementation = "timm " + timm.__version__

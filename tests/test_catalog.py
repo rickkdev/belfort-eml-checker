@@ -321,6 +321,13 @@ def test_real_bounded_graph_uses_checker():
     assert result["report"]["local_compile"]["status"] == "not-requested"
 
 
+def test_regnet_falls_back_when_constructor_needs_tensor_values():
+    from belfort_eml_checker.catalog_worker import analyze
+    result = analyze({"architecture": "regnetx_002", "pretrained_cfg": {"input_size": [3, 32, 32]}})
+    assert result["parameters"] < 15_000_000
+    assert result["report"]["operations"]
+
+
 @pytest.mark.parametrize("config", [
     {"architecture": "remote_custom_code"},
     {"architecture": "resnet18", "num_classes": 10000000},
