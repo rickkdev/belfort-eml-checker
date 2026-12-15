@@ -56,8 +56,8 @@ does not prove that every flagged ATen node was separately diagnosed.
 
 **Depth:** not computable from the local SDK. It writes Linalg MLIR; the
 server-side HEIR stage selects CKKS parameters and inserts bootstrapping.
-The report leaves depth unset instead of counting PyTorch multiplications
-and presenting that as a CKKS level count.
+The report leaves compiled depth unset; the separate FHE cost estimate below
+is not a CKKS level count.
 
 ### Sources and unverified assumptions
 
@@ -120,8 +120,10 @@ MIT licensed; not affiliated with Belfort.
 
 ## Model atlas website
 
-A searchable catalog of Hugging Face, timm, torchvision and ONNX Model Zoo entries, plus two
-clearly labeled **untrained local fixtures** for tabular and 1D sensor inputs.
+A searchable catalog of Hugging Face, timm, torchvision, torchaudio and ONNX Model Zoo
+entries across image, audio, tabular, text and other modalities. **Untrained local
+fixtures** cover tabular MLPs, waveforms, sensor inputs and pooling precomputed text
+embeddings (not tokenization or embedding lookup).
 It constructs bounded, installed architectures with **random weights** and
 runs this library's static checker. It does not download
 weights, execute Hub code, call Belfort, or claim encrypted compatibility.
@@ -136,20 +138,31 @@ and parameter count, source and input type, inspect operation reports, and expor
 filtered shortlist across all pages as JSON. Paste a Hugging Face model root link, a collection
 link, or a `/models?search=…` listing URL. Listings preserve library, author, task
 and sort filters, following at most two pages of eight results. Collections
-remain capped at 12 models. Non-timm Hub models remain metadata-only and
-**not analyzed**, never assumed compatible.
+remain capped at 12 models. Native Transformers text and audio architectures
+are screened using only revision-pinned public config JSON (no remote code or weights).
+The native class is instantiated on the meta device to check the 15M parameter limit
+before allocating random weights. Reports cover one fixed-shape forward pass
+without KV caching, not model-repository wrappers or preprocessing. Other Hub models, including
+unsupported tabular libraries, remain metadata-only, never assumed compatible.
 
 **Refresh catalog** starts a background job. The page shows progress as rows
 are saved, and the catalog stays searchable during discovery and analysis.
-Refresh indexes up to 3,000 public Hub entries across timm and broader listings,
-every installed timm architecture, ONNX Model Zoo manifest metadata, 24
-torchvision architectures, and two local fixtures. ONNX records are metadata
+Refresh indexes up to 3,000 public Hub entries across timm, targeted audio,
+text and tabular listings, and broader listings. It also discovers installed
+timm architectures, ONNX Model Zoo manifest metadata, selected torchvision and
+torchaudio architectures, and local fixtures. Install `.[web,audio,test]` for
+the optional torchaudio analyzer. ONNX records are metadata
 only. Discovery is not an exhaustive Hub index, and saved rows remain available
 if an upstream request fails. Unchanged analyses are reused.
 
 For a synchronous run, use `.venv/bin/belfort-model-catalog --refresh`.
 For a smaller run, add `--sources hf onnx timm --max-hf 150 --max-timm 10`;
 add `--force` to rerun unchanged analyses.
+Use `--sources hf-text-audio` to discover more text and audio entries and continue
+screening already saved models. Each text/audio pass has a 180-second budget,
+and each graph worker has a 75-second timeout (or less if the pass is ending).
+Transformers workers also have a 2 GiB virtual-memory ceiling. On systems that
+cannot enforce it, Transformers entries stay unverified.
 
 To publish the saved catalog without a Python server, export a read-only snapshot:
 
@@ -180,6 +193,24 @@ targets still need calibration and held-out accuracy validation. Trained-model
 equivalence, local MLIR compilation, packing, CKKS depth, encrypted performance,
 and bootstrapping are **not verified**. A fixed architecture can have several
 weight variants; each repository keeps its own metadata and revision.
+
+**Estimated FHE cost.** The atlas counts encrypted graph operations flagged as
+polynomial approximation targets and estimates the longest sequential path
+through the exported graph. It charges one unit for each recognized multiplication
+(including linear, matrix multiply, and convolution) and two units per flagged
+approximation as a low-degree polynomial proxy. At each merge it uses the
+maximum incoming depth, not the sum: the total approximation count alone
+overstates sequential depth when branches run in parallel. Operations without
+an assigned weight, including unmodeled blockers, do not add depth.
+
+Bootstrap risk is a local screening heuristic: **low** for depth 0–4,
+**medium** for 5–8, and **high** for 9+. These bands are chosen to distinguish
+short, moderate, and longer chains; they are not Belfort thresholds. The
+[compilation pipeline](https://eml.belfortlabs.com/docs/concepts/compilation-pipeline)
+and SDK 0.3.0 place actual CKKS parameter selection and bootstrapping in the
+server-side compile stage. Until that stage, the count, depth, and risk are
+static estimates, not proof of encrypted compatibility. Older or metadata-only
+rows without cost data show **Not estimated**.
 
 Source documentation: [timm](https://huggingface.co/docs/timm) and
 [torchvision](https://pytorch.org/vision/stable/models.html).

@@ -1,11 +1,14 @@
 """Background model catalog. No weights, remote code, or Belfort calls."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
+from itertools import islice, zip_longest
 import json
 import logging
 import os
@@ -16,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from time import monotonic
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import httpx
@@ -24,7 +28,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from belfort_eml_checker.catalog_worker import TORCHVISION_ARCHITECTURES
+from belfort_eml_checker.catalog_references import REFERENCE_MODELS
+from belfort_eml_checker.catalog_worker import TORCHAUDIO_ARCHITECTURES, TORCHVISION_ARCHITECTURES
 
 WEB = Path(__file__).with_name("catalog_web")
 DB = Path(os.environ.get("CATALOG_DB", ".work/catalog.sqlite3"))
@@ -37,6 +42,9 @@ DISCOVERY_PAGES = 2
 PAGE_SIZE = 8
 HF_PAGE_SIZE = 100
 MAX_HF = 3000
+HUB_ANALYSIS_SECONDS = 180
+HUB_ANALYSIS_WORKERS = 4
+ANALYSIS_DEADLINE = ContextVar("analysis_deadline", default=None)
 ONNX_MANIFEST = "https://raw.githubusercontent.com/onnx/models/main/ONNX_HUB_MANIFEST.json"
 SOURCES = ("hf", "onnx", "timm", "local")
 STATUS_LOCK = threading.Lock()
@@ -59,6 +67,11 @@ PIPELINE_TASKS = frozenset({
     "zero-shot-image-classification", "zero-shot-object-detection", "text-to-3d", "image-to-3d",
     "time-series-forecasting",
 })
+AUDIO_TASKS = frozenset({"audio-classification", "audio-to-audio", "audio-text-to-text",
+                         "automatic-speech-recognition", "text-to-speech"})
+TEXT_TASKS = frozenset({"feature-extraction", "fill-mask", "question-answering", "sentence-similarity",
+                        "summarization", "text-classification", "text-generation", "text-ranking",
+                        "token-classification", "translation", "zero-shot-classification"})
 
 
 def now():
@@ -73,6 +86,10 @@ def input_type(task):
         return "image"
     if task in {"tabular", "tabular-classification", "tabular-regression"}:
         return "tabular"
+    if task in AUDIO_TASKS:
+        return "audio"
+    if task in TEXT_TASKS:
+        return "text"
     if task in {"time-series", "time-series-forecasting"}:
         return "time-series"
     return "other"
@@ -84,7 +101,12 @@ ONNX_VISION_PREFIXES = ("onnx/vision/", "onnx/validated/vision/")
 def model_input_type(record):
     if record.get("source") == "ONNX Model Zoo" and record["id"].startswith(ONNX_VISION_PREFIXES):
         return "image"
-    return input_type(record.get("task"))
+    modality = input_type(record.get("task"))
+    if modality == "other":
+        inferred = (record.get("report") or {}).get("input_type")
+        if inferred in {"audio", "text"}:
+            return inferred
+    return modality
 
 
 FIELDS = {"model_id": "TEXT", "source": "TEXT", "input_type": "TEXT", "verdict": "TEXT",
@@ -105,15 +127,15 @@ def connect():
         with SCHEMA_LOCK, conn:
             if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 conn.execute("PRAGMA journal_mode=WAL")
-            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models_model_id'").fetchone():
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
                 conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='models_model_id'").fetchone():
                     migrate(conn)
-            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
-                conn.execute("UPDATE models SET input_type='image' WHERE source='ONNX Model Zoo' "
-                             "AND (model_id GLOB ? OR model_id GLOB ?)", tuple(p + "*" for p in ONNX_VISION_PREFIXES))
-                conn.execute("UPDATE models SET input_type='image' WHERE json_extract(data, '$.task')='image-text-to-text'")
-                conn.execute("PRAGMA user_version=2")
+                if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
+                    rows = conn.execute("SELECT id, data FROM models").fetchall()
+                    conn.executemany("UPDATE models SET input_type=? WHERE id=?",
+                                     [(model_input_type(json.loads(data)), key) for key, data in rows])
+                    conn.execute("PRAGMA user_version=3")
         with conn:
             yield conn
     finally:
@@ -142,7 +164,7 @@ def public_record(record, *, full=False):
 
 def save(record):
     # Hub repositories and installed architectures can have the same public ID.
-    key = "installed:" + record["id"] if record.get("source") == "timm" else record["id"]
+    key = "installed:" + record["id"] if record.get("source") in {"timm", "torchaudio"} else record["id"]
     with connect() as conn:
         conn.execute(f"INSERT OR REPLACE INTO models (id, data, {', '.join(FIELDS)}) VALUES (?,?,{','.join('?' for _ in FIELDS)})",
                      (key, json.dumps(record), *indexed_values(record)))
@@ -210,13 +232,26 @@ def display_name(data, model_id):
     return (json.loads(data).get("name") or model_id.rsplit("/", 1)[-1]).casefold()
 
 
+def remaining_time(limit):
+    deadline = ANALYSIS_DEADLINE.get()
+    if deadline is None:
+        return limit
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("The Hub graph analysis budget was reached.")
+    return min(limit, remaining)
+
+
 def public_json(url, *, host, params=None, redirects=0):
+    config_only = host == "huggingface.co" and urlparse(url).path.endswith("/config.json")
     with httpx.Client(timeout=20, follow_redirects=False) as client:
         for attempt in range(redirects + 1):
             destination = urlparse(url)
             if destination.scheme != "https" or destination.netloc != host:
                 raise ValueError("Refused a request or redirect outside the trusted host.")
-            with client.stream("GET", url, params=params,
+            if config_only and not re.fullmatch(r"/[^/]+(?:/[^/]+)?/raw/[a-f0-9]{40}/config\.json", destination.path):
+                raise ValueError("Refused a redirect outside a revision-pinned configuration URL.")
+            with client.stream("GET", url, params=params, timeout=remaining_time(20),
                                headers={"User-Agent": "belfort-eml-checker-catalog/0.1"}) as response:
                 if response.is_redirect:
                     url = urljoin(str(response.url), response.headers.get("location", ""))
@@ -227,6 +262,7 @@ def public_json(url, *, host, params=None, redirects=0):
                 response.raise_for_status()
                 data = bytearray()
                 for chunk in response.iter_bytes():
+                    remaining_time(20)
                     data.extend(chunk)
                     if len(data) > 2_000_000:
                         raise ValueError("Public metadata response exceeded the 2MB limit.")
@@ -316,8 +352,8 @@ def resolve_link(link):
 def run_worker(*args, serialized=""):
     process = subprocess.run(
         [sys.executable, "-m", "belfort_eml_checker.catalog_worker", *args],
-        input=serialized, text=True, capture_output=True, timeout=75,
-        env={**os.environ, "HF_HUB_OFFLINE": "1", "OMP_NUM_THREADS": "2"},
+        input=serialized, text=True, capture_output=True, timeout=remaining_time(75),
+        env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "OMP_NUM_THREADS": "2"},
     )
     if process.returncode != 0:
         return {"error": "The isolated analyzer could not finish this architecture."}
@@ -338,7 +374,7 @@ def analyze_structure(serialized, implementation):
 
 
 def implementation_key(source):
-    packages = ("torch", source) if source in {"timm", "torchvision"} else ("torch",)
+    packages = ("torch", source) if source in {"timm", "torchvision", "torchaudio", "transformers"} else ("torch",)
     versions = []
     for package in packages:
         try:
@@ -346,9 +382,18 @@ def implementation_key(source):
         except PackageNotFoundError:
             versions.append("not installed")
     code = hashlib.sha256()
-    for name in ("catalog.py", "catalog_worker.py", "catalog_references.py", "checker.py", "rules.py"):
+    for name in ("catalog.py", "catalog_worker.py", "catalog_references.py", "catalog_transformers.py",
+                 "checker.py", "rules.py"):
         code.update(Path(__file__).with_name(name).read_bytes())
     return [*versions, code.hexdigest()]
+
+
+def hf_adapter(library, task):
+    if library == "timm":
+        return "timm"
+    if task in AUDIO_TASKS | TEXT_TASKS or (library == "transformers" and task == "unlisted"):
+        return "transformers"
+    return None
 
 
 def hf_record(model_id, info):
@@ -361,13 +406,14 @@ def hf_record(model_id, info):
             "likes": info.get("likes", 0), "task": task, "input_type": input_type(task),
             "license": (info.get("cardData") or {}).get("license", license_tag),
             "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed",
-            "note": ("Metadata only. Static analysis of this Hub revision is pending."
-                     if info.get("library_name") == "timm" else
+            "note": ("Metadata only. This Hub revision has not been screened locally."
+                     if hf_adapter(info.get("library_name"), task) else
                      "Metadata only. This Hub library has no local architecture adapter; compatibility is unverified.")}
 
 
 def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
     revision, model_id = record["revision"], record["id"]
+    adapter = hf_adapter(record.get("library_name"), record["task"])
     key = [revision, implementation]
     if not re.fullmatch(r"[a-f0-9]{40}", revision or ""):
         record["note"] = "No immutable model revision was available."
@@ -375,6 +421,19 @@ def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
         return False, False
     try:
         config = hf_json(model_id + "/raw/" + revision + "/config.json")
+        if adapter == "transformers":
+            if (not isinstance(config, dict) or not isinstance(config.get("model_type"), str)
+                    or config.get("auto_map") or len(json.dumps(config)) > 16_000):
+                record["note"] = "This configuration requires custom code or exceeds the analyzer's bounds."
+                record["_analysis_key"] = key
+                return False, False
+            checked, failed = apply_analysis(record, {"source": adapter, "config": config,
+                                                      "modality": model_input_type(record)}, key)
+            if checked:
+                record["note"] = ("Native Transformers forward graph from config only, without KV caching. "
+                                  "Repository-specific wrappers and preprocessing are not checked. "
+                                  "No MLIR compilation or encrypted inference was run.")
+            return checked, failed
         record["architecture"] = config.get("architecture", "unlisted")
         if config.get("model_args"):
             record["note"] = "Custom model_args change the default graph. This configuration is not analyzed."
@@ -388,7 +447,10 @@ def hf_analysis(record, implementation, *, pause_on_rate_limit=False):
     except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
         if pause_on_rate_limit and isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
             raise
-        record["note"] = "A valid public timm configuration could not be retrieved."
+        record["note"] = f"A valid public {adapter} configuration could not be retrieved."
+        if adapter == "transformers" and isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in {401, 403, 404}:
+            record["_analysis_key"] = key
+            return False, False
         return False, True
 
 
@@ -396,8 +458,8 @@ def apply_analysis(record, config, key):
     record["checked_at"] = now()
     try:
         result = analyze_config(json.dumps(config, sort_keys=True))
-    except subprocess.TimeoutExpired:
-        record["note"] = "Analysis reached the 75-second limit; this model remains unverified."
+    except (subprocess.TimeoutExpired, TimeoutError):
+        record["note"] = "Analysis reached a time limit; this model remains unverified."
         return False, True
     except ValueError as exc:
         record["note"] = f"Local analysis unavailable: {exc}"
@@ -434,12 +496,13 @@ def inspect_model(model_id):
     if SLUG.fullmatch(info.get("id") or ""):
         model_id = info["id"]
     record = hf_record(model_id, info)
-    if record["library_name"] == "timm":
-        implementation = implementation_key("timm")
+    adapter = hf_adapter(record["library_name"], record["task"])
+    if adapter:
+        implementation = implementation_key(adapter)
         preserve_analysis(record, find_record(model_id, "Hugging Face"))
         if record.get("_analysis_key") != [record["revision"], implementation]:
             clear_analysis(record)
-            if hf_analysis(record, implementation)[0]:
+            if hf_analysis(record, implementation)[0] and adapter == "timm":
                 record.pop("note", None)
     save(record)
     return public_record(record, full=True)
@@ -459,11 +522,15 @@ def installed_record(source, name):
     reference = source == "reference"
     links = {"reference": "https://github.com/rickkdev/belfort-eml-checker",
              "torchvision": "https://pytorch.org/vision/stable/models/generated/torchvision.models." + name + ".html",
+             "torchaudio": "https://docs.pytorch.org/audio/stable/generated/torchaudio.models." +
+                            TORCHAUDIO_ARCHITECTURES.get(name, "") + ".html",
              "timm": "https://timm.fast.ai/"}
     return {"id": source + "/" + name, "architecture": name,
             "source": "Local reference" if reference else source,
-            "task": {"tabular_mlp": "tabular", "sensor_cnn1d": "time-series"}.get(name, "image-classification"),
-            "url": links[source], "license": {"reference": "MIT", "torchvision": "BSD-3-Clause", "timm": "Apache-2.0"}[source],
+            "task": (REFERENCE_MODELS[name][2] if reference else "audio-to-audio" if name == "conv_tasnet_base" else
+                     "automatic-speech-recognition" if source == "torchaudio" else "image-classification"),
+            "url": links[source], "license": {"reference": "MIT", "torchvision": "BSD-3-Clause",
+                                             "torchaudio": "BSD-2-Clause", "timm": "Apache-2.0"}[source],
             "checked_at": now(), "revision": None, "verdict": "not-analyzed", "downloads": None,
             "note": ("Untrained local compatibility fixture, not a pretrained task model. Static graph only; no accuracy, MLIR compilation, or encrypted execution validated."
                      if reference else "Installed architecture. Static graph analysis is pending.")}
@@ -505,15 +572,30 @@ def onnx_records():
                "note": "Metadata only. ONNX graph analysis is not available locally; no model file was downloaded."}
 
 
-def hf_records(limit, on_error):
+def hf_records(limit, on_error, *, targeted_only=False):
     seen = set()
-    for tag, quota in (("timm", min(500, limit // 3)), (None, limit)):
-        if not quota:
+    focused = min(24, max(1, limit // 12)) if limit else 0
+    listings = [
+        ({"filter": "timm"}, min(500, limit // 3)),
+        ({"filter": "transformers", "pipeline_tag": "fill-mask", "search": "tiny"}, focused),
+        ({"filter": "transformers", "pipeline_tag": "automatic-speech-recognition", "search": "tiny-random"}, focused),
+        ({"filter": "transformers", "pipeline_tag": "text-generation", "search": "tiny-random"}, focused),
+        ({"filter": "transformers", "pipeline_tag": "text-classification", "search": "tiny-random"}, focused),
+        ({"filter": "transformers", "pipeline_tag": "audio-classification", "search": "tiny-random"}, focused),
+        ({"pipeline_tag": "automatic-speech-recognition"}, focused),
+        ({"pipeline_tag": "audio-classification"}, focused),
+        ({"pipeline_tag": "text-classification"}, focused),
+        ({"pipeline_tag": "tabular-classification"}, focused),
+        ({"pipeline_tag": "tabular-regression"}, focused),
+        ({}, limit),
+    ]
+    for filters, quota in listings:
+        if len(seen) >= limit:
+            break
+        if not quota or (targeted_only and filters.get("pipeline_tag") not in AUDIO_TASKS | TEXT_TASKS):
             continue
         params = {"sort": "downloads", "direction": -1, "limit": min(HF_PAGE_SIZE, quota),
-                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags"]}
-        if tag:
-            params["filter"] = tag
+                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags"], **filters}
         try:
             remaining = quota
             for page in listing_pages(params, pages=(quota + HF_PAGE_SIZE - 1) // HF_PAGE_SIZE + 3,
@@ -530,15 +612,16 @@ def hf_records(limit, on_error):
                 if not remaining or len(seen) >= limit:
                     break
         except (httpx.HTTPError, ValueError) as exc:
-            on_error("Hugging Face" + (" / timm" if tag else ""), "Discovery stopped; saved entries remain available.")
+            label = filters.get("pipeline_tag") or filters.get("filter")
+            on_error("Hugging Face" + (f" / {label}" if label else ""), "Discovery stopped; saved entries remain available.")
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
                 break
 
 
 def discover(source, report_error, max_hf, max_timm):
-    if source == "hf":
-        for record in hf_records(max_hf, report_error):
-            yield record, "hf" if record["library_name"] == "timm" else None
+    if source in {"hf", "hf-text-audio"}:
+        for record in hf_records(max_hf, report_error, targeted_only=source == "hf-text-audio"):
+            yield record, hf_adapter(record["library_name"], record["task"])
     elif source == "onnx":
         for record in onnx_records():
             yield record, None
@@ -549,7 +632,9 @@ def discover(source, report_error, max_hf, max_timm):
     else:
         for name in TORCHVISION_ARCHITECTURES:
             yield installed_record("torchvision", name), "torchvision"
-        for name in ("tabular_mlp", "sensor_cnn1d"):
+        for name in TORCHAUDIO_ARCHITECTURES:
+            yield installed_record("torchaudio", name), "torchaudio"
+        for name in REFERENCE_MODELS:
             yield installed_record("reference", name), "reference"
 
 
@@ -570,6 +655,68 @@ def advance(**counts):
             STATUS[key] += count
 
 
+def transformer_jobs(records):
+    modalities = {name: [] for name in ("audio", "text", "other")}
+    for record in records:
+        modalities[model_input_type(record)].append(record)
+    for rows in modalities.values():
+        rows.sort(key=lambda row: (
+            bool(row.get("report")),
+            not bool(re.search(r"(?:^|[/_-])tiny(?:[/_-]|$)", row["id"], re.I)),
+            not bool(re.search(r"(?:^|[/_-])(?:tiny|mini|small)(?:[/_-]|$)", row["id"], re.I)),
+            row.get("library_name") != "transformers",
+            -(row.get("downloads") or 0),
+        ))
+    return (row for group in zip_longest(*modalities.values()) for row in group if row is not None)
+
+
+def analyze_hub_batch(records, implementation, *, force, on_error):
+    deadline = monotonic() + HUB_ANALYSIS_SECONDS
+
+    def check(record):
+        token = ANALYSIS_DEADLINE.set(deadline)
+        try:
+            remaining_time(20)
+            candidate = record.copy()
+            clear_analysis(candidate)
+            checked, failed = hf_analysis(candidate, implementation, pause_on_rate_limit=True)
+            remaining_time(20)
+            return candidate, checked, failed
+        finally:
+            ANALYSIS_DEADLINE.reset(token)
+
+    pending = []
+    for record in records:
+        if not force and record.get("_analysis_key") == [record["revision"], implementation]:
+            yield False
+        else:
+            pending.append(record)
+    jobs = transformer_jobs(pending)
+    with ThreadPoolExecutor(max_workers=HUB_ANALYSIS_WORKERS) as pool:
+        while monotonic() < deadline:
+            futures = [pool.submit(check, record) for record in islice(jobs, HUB_ANALYSIS_WORKERS)]
+            if not futures:
+                return
+            limited = False
+            for future in futures:
+                try:
+                    record, checked, failed = future.result()
+                except TimeoutError:
+                    continue
+                except httpx.HTTPStatusError:
+                    limited = True
+                    continue
+                save(record)
+                if failed:
+                    on_error(record["id"], record["note"])
+                yield checked
+            if limited:
+                on_error("Hugging Face", "Rate limited; remaining Hub analysis will be retried on the next refresh.")
+                return
+    on_error("Hugging Face", f"The {HUB_ANALYSIS_SECONDS}-second text/audio analysis budget was reached; "
+            "remaining models can be checked on the next refresh.")
+
+
 def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track=False):
     errors, pending, keys = [], [], {}
 
@@ -584,6 +731,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
     if force:
         analyze_structure.cache_clear()
     discovered = processed = analyzed = 0
+    transformers_pending = []
     for source in sources:
         if track:
             update_status(phase=f"Discovering {source}")
@@ -594,7 +742,9 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
                 save(record)
                 discovered += 1
                 progress(discovered=1)
-                if adapter:
+                if adapter == "transformers":
+                    transformers_pending.append(record)
+                elif adapter:
                     pending.append((record, adapter))
                 else:
                     processed += 1
@@ -602,16 +752,30 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
         except (httpx.HTTPError, ValueError, subprocess.TimeoutExpired):
             error(source, "Discovery did not finish; saved entries remain available.")
 
-    for record, adapter in sorted(pending, key=lambda job: job[1] == "hf"):
-        source = "timm" if adapter == "hf" else adapter
+    if "hf-text-audio" in sources:
+        with connect() as conn:
+            transformers_pending = [record for (data,) in conn.execute(
+                "SELECT data FROM models WHERE source='Hugging Face' AND input_type IN ('audio', 'text', 'other')"
+            ) if hf_adapter((record := json.loads(data)).get("library_name"), record["task"]) == "transformers"]
+    if transformers_pending:
+        if track:
+            update_status(phase="Analyzing Hugging Face text and audio")
+        for checked in analyze_hub_batch(transformers_pending, implementation_key("transformers"),
+                                         force=force, on_error=error):
+            processed += 1
+            analyzed += checked
+            progress(processed=1, analyzed=int(checked))
+
+    for record, source in sorted(pending, key=lambda job: (job[0]["source"] == "Hugging Face", job[1] == "timm")):
+        hub = record["source"] == "Hugging Face"
         if source not in keys:
             keys[source] = implementation_key(source)
-        key = [record["revision"] if adapter == "hf" else None, keys[source]]
+        key = [record["revision"] if hub else None, keys[source]]
         if track:
             update_status(phase=f"Analyzing {record['source']}")
         if force or record.get("_analysis_key") != key:
             clear_analysis(record)
-            if adapter == "hf":
+            if hub:
                 try:
                     checked, failed = hf_analysis(record, keys[source], pause_on_rate_limit=True)
                 except httpx.HTTPStatusError:
@@ -624,7 +788,7 @@ def refresh(*, sources=SOURCES, max_hf=MAX_HF, max_timm=None, force=False, track
                 checked, failed = apply_analysis(record, config, key)
             if checked:
                 analyzed += 1
-                if adapter != "hf":
+                if not hub:
                     record["revision"] = record["implementation"]
                 if source != "reference":
                     record.pop("note", None)
@@ -755,7 +919,7 @@ def main():
     mode.add_argument("--refresh", action="store_true", help="Scrape and check the catalog, then exit")
     mode.add_argument("--export-static", type=Path, metavar="DIRECTORY",
                       help="Export the saved catalog as a read-only static site, then exit")
-    parser.add_argument("--sources", choices=SOURCES, nargs="+", default=SOURCES,
+    parser.add_argument("--sources", choices=(*SOURCES, "hf-text-audio"), nargs="+", default=SOURCES,
                         help="Refresh only these sources (default: all)")
     parser.add_argument("--max-hf", type=int, default=MAX_HF, help="Maximum Hugging Face entries")
     parser.add_argument("--max-timm", type=int, help="Maximum installed timm architectures (default: all)")
