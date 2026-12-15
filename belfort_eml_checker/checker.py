@@ -15,7 +15,7 @@ from torch.export.graph_signature import InputKind
 from torch.fx import Node
 
 from ._name import NAME
-from .rules import DOC, classify, exact_multiplicative_variant, unknown
+from .rules import DOC, arg, classify, exact_multiplicative_variant, unknown
 
 Sample = torch.Tensor | tuple[torch.Tensor, ...]
 BELFORT_VERSION = "0.3.0"
@@ -122,12 +122,20 @@ def _secret_names(
     return annotated or set(names)
 
 
-def _multiplication(node: Node) -> bool:
+def _multiplication_depth(node: Node, depths: dict[Node, int], encrypted: set[Node]) -> int:
+    depth = depths[node]
     schema = getattr(node.target, "_schema", None)
     if schema is None or not schema.name.startswith("aten::"):
-        return False
+        return depth
     op = schema.name.split("::", 1)[1].removesuffix("_")
-    return op in MULTIPLICATIONS or exact_multiplicative_variant(node, op)
+    if op not in MULTIPLICATIONS and not exact_multiplicative_variant(node, op):
+        return depth
+    if op == "addcmul":
+        factors = (arg(node, "tensor1", 1), arg(node, "tensor2", 2))
+        if not any(factor in encrypted for factor in factors):
+            return depth
+        return max(depth, max(depths[factor] for factor in factors) + MULTIPLICATION_DEPTH)
+    return depth + MULTIPLICATION_DEPTH
 
 
 def _compare(
@@ -222,8 +230,8 @@ def check_model(
             if rule.status == "needs-approximation":
                 approximation_ops += 1
                 depths[node] += APPROXIMATION_DEPTH
-            elif _multiplication(node):
-                depths[node] += MULTIPLICATION_DEPTH
+            else:
+                depths[node] = _multiplication_depth(node, depths, encrypted)
         stack = node.meta.get("nn_module_stack") or {}
         layer = list(stack.values())[-1][0] if stack else ""
         operations.append(Operation(

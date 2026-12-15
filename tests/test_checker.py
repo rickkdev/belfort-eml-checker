@@ -295,6 +295,29 @@ def test_addcmul_unit_scale(value, status, depth):
     assert report.fhe_cost.sequential_depth == depth
 
 
+@pytest.mark.parametrize(("encrypted_factor", "expected"), [
+    ("shallow", (4, "low")),
+    ("deep", (5, "medium")),
+    (None, (4, "low")),
+])
+def test_addcmul_depth_only_charges_the_encrypted_product(encrypted_factor, expected):
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("plain", torch.ones(1, 4))
+
+        def forward(self, x):
+            accumulator = x
+            for _ in range(4):
+                accumulator = accumulator * x
+            factor = {"shallow": x, "deep": accumulator, None: self.plain}[encrypted_factor]
+            return torch.addcmul(accumulator, self.plain, factor)
+
+    report = check_model(Model().eval(), torch.ones(1, 4))
+    assert report.operations[-1].op == "aten.addcmul.default"
+    assert (report.fhe_cost.sequential_depth, report.fhe_cost.bootstrap_risk) == expected
+
+
 def test_scaled_dot_product_attention_is_blocked():
     class Model(nn.Module):
         def forward(self, x):
