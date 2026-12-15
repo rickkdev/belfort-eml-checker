@@ -1,6 +1,8 @@
 const $ = (selector) => document.querySelector(selector);
+const staticCatalog = $('body[data-static-catalog]') !== null;
 let filter = 'candidates', page = 1, totalPages = 0, busy = false, loading = 0;
 let searchTimer, pollTimer, scraping = false, detailRequest = 0;
+let snapshot;
 const labels = {'supported':'No static blockers','needs-approximation':'Needs approximation','unsupported':'Known blockers','unknown':'Unknown operations','not-analyzed':'Not analyzed'};
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const number = n => new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:1}).format(n);
@@ -40,6 +42,42 @@ async function json(url, options){
   if(!response.ok)throw Object.assign(Error(typeof data.detail==='string'?data.detail:'The request could not be completed. Try again.'),{status:response.status});
   return data;
 }
+const candidates = m => ['supported','needs-approximation'].includes(m.verdict);
+const unverified = m => ['not-analyzed','unknown'].includes(m.verdict);
+function catalogSnapshot(){
+  return snapshot ??= json('/static/catalog.json').catch(error=>{snapshot=null;throw error;});
+}
+async function staticModels(query){
+  const all=await catalogSnapshot();
+  const q=query.get('q').toLowerCase(), source=query.get('source'), input=query.get('input_type');
+  const verdict=query.get('filter'), size=query.get('size'), sort=query.get('sort');
+  const models=all.filter(m=>
+    [m.id,m.name,m.architecture,m.task].map(value=>value??'').join(' ').toLowerCase().includes(q) &&
+    (source==='all'||m.source===source) && (input==='all'||m.input_type===input) &&
+    (verdict==='all'||(verdict==='candidates'?candidates(m):verdict==='unverified'?unverified(m):m.verdict===verdict)) &&
+    (size==='all'||(m.parameters!=null&&m.parameters<=Number(size)*1e6)));
+  const byId=(a,b)=>a.id.localeCompare(b.id);
+  if(sort==='name'){
+    const name=m=>m.name||m.id.split('/').at(-1);
+    models.sort((a,b)=>name(a).localeCompare(name(b), 'en', {sensitivity:'base'})||byId(a,b));
+  }
+  if(sort==='parameters')models.sort((a,b)=>(a.parameters??Infinity)-(b.parameters??Infinity)||byId(a,b));
+  return models;
+}
+async function staticPage(query){
+  const all=await catalogSnapshot(), models=await staticModels(query), pageSize=48;
+  const totalPages=Math.ceil(models.length/pageSize), currentPage=Math.min(Number(query.get('page')),Math.max(1,totalPages));
+  const stats={total:all.length,candidates:0,blocked:0,unverified:0};
+  let latest=null;
+  for(const m of all){
+    if(candidates(m))stats.candidates++;
+    if(m.verdict==='unsupported')stats.blocked++;
+    if(unverified(m))stats.unverified++;
+    if(m.checked_at && (!latest||m.checked_at>latest))latest=m.checked_at;
+  }
+  return {models:models.slice((currentPage-1)*pageSize,currentPage*pageSize),total:models.length,
+    page:currentPage,page_size:pageSize,total_pages:totalPages,stats,latest_checked_at:latest};
+}
 function feedback(message, error=false){
   const el=$('#import-feedback');
   if(el){el.className=error?'error':'';el.textContent=message;}
@@ -53,7 +91,7 @@ async function load(){
   const token=++loading;
   try{
     const query=params();query.set('page',page);
-    const data=await json('/api/models?'+query);
+    const data=staticCatalog?await staticPage(query):await json('/api/models?'+query);
     if(token!==loading)return;
     $('#load-error').hidden=true;render(data);
     if(!scraping && data.scrape?.state==='running')showProgress(data.scrape);
@@ -74,6 +112,7 @@ async function pollStatus(){
   catch(e){feedback('Progress is temporarily unavailable. Retrying…',true);pollTimer=setTimeout(pollStatus,4000);}
 }
 async function runImport(link){
+  if(staticCatalog)return;
   if(busy||scraping)return;busy=true;syncBusy();
   feedback(link?'Retrieving public metadata and checking architecture… This can take a minute per new architecture.':'Starting background discovery. The saved catalog stays available.');
   try{
@@ -88,7 +127,11 @@ async function runImport(link){
 async function details(id,source){
   const token=++detailRequest;
   let m;
-  try{m=await json('/api/models/'+id.split('/').map(encodeURIComponent).join('/')+'?'+new URLSearchParams({source}));}
+  try{
+    m=staticCatalog?(await catalogSnapshot()).find(model=>model.id===id&&model.source===source)
+      :await json('/api/models/'+id.split('/').map(encodeURIComponent).join('/')+'?'+new URLSearchParams({source}));
+    if(!m)throw Error('Model not found.');
+  }
   catch(e){if(token===detailRequest)feedback(e.message,true);return;}
   if(token!==detailRequest)return;
   const ops=m.report?.operations||[];
@@ -102,6 +145,11 @@ $('#source')?.addEventListener('change',resetPage);$('#task')?.addEventListener(
 $('#previous-page')?.addEventListener('click',()=>{if(page>1){page--;load();}});
 $('#next-page')?.addEventListener('click',()=>{if(page<totalPages){page++;load();}});
 document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filter=b.dataset.filter;if(['all','unverified'].includes(filter))$('#size').value='all';syncTabs();resetPage();}));
+if(staticCatalog){
+  $('.import-disclosure').hidden=true;
+  $('#refresh').hidden=true;
+  $('#static-catalog-notice').hidden=false;
+}
 $('#import-form').addEventListener('submit',e=>{e.preventDefault();runImport($('#import-link').value.trim());});
 $('#refresh').addEventListener('click',()=>runImport(null));
 $('#catalog').addEventListener('click',e=>{const button=e.target.closest('[data-id]');if(button)details(button.dataset.id,button.dataset.source);});
@@ -109,7 +157,7 @@ $('#close-details').addEventListener('click',()=>$('#details').close());
 $('#details').addEventListener('click',e=>{if(e.target===$('#details')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)e.target.close();}});
 $('#export').addEventListener('click',async()=>{
   try{
-    const models=await json('/api/models/export?'+params());
+    const models=staticCatalog?await staticModels(params()):await json('/api/models/export?'+params());
     const blob=new Blob([JSON.stringify(models,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');
     a.href=url;a.download='eml-model-shortlist.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }catch(e){loadError(e);}

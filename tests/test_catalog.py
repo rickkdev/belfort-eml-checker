@@ -6,6 +6,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 
 import pytest
@@ -60,6 +61,90 @@ def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeyp
     response = client.get("/")
     assert response.status_code == 200
     assert "↻ Refresh catalog" in response.text
+
+
+def test_static_export_includes_frontend_and_public_reports(client, tmp_path, monkeypatch, capsys):
+    model = {"id": "org/vision", "name": "Vision ✓", "task": "image-classification",
+             "source": "Hugging Face", "verdict": "supported", "parameters": 100,
+             "_analysis_key": ["internal"], "report": {"operations": [{"op": "add"}]}}
+    catalog.save(model)
+    output = tmp_path / "site"
+    monkeypatch.setattr(sys, "argv", ["belfort-model-catalog", "--export-static", str(output)])
+    catalog.main()
+    assert f"Exported 1 catalog entries to {output}" in capsys.readouterr().out
+    html = (output / "index.html").read_text(encoding="utf-8")
+    assert "<body data-static-catalog>" in html
+    assert client.get("/").text.replace("<body>", "<body data-static-catalog>", 1) == html
+    static = output / "static"
+    for asset in catalog.WEB.iterdir():
+        if asset.is_file() and asset.name != "index.html":
+            assert (static / asset.name).read_bytes() == asset.read_bytes()
+    models = json.loads((static / "catalog.json").read_text(encoding="utf-8"))
+    assert models == client.get("/api/models/export").json()
+    assert models[0]["report"]["operations"] == [{"op": "add"}]
+    assert "_analysis_key" not in models[0]
+
+
+def test_static_export_rejects_empty_catalog(client, tmp_path):
+    output = tmp_path / "site"
+    with pytest.raises(ValueError, match="Run --refresh"):
+        catalog.export_static(output)
+    assert not output.exists()
+
+
+def test_static_frontend_renders_without_an_api(client, tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("The static frontend regression requires Node")
+    for source, verdict in [("timm", "supported"), ("Hugging Face", "not-analyzed")]:
+        catalog.save({"id": "timm/resnet", "source": source, "verdict": verdict, "parameters": 100,
+                      "name": source + " model", "task": "image-classification"})
+    catalog.export_static(tmp_path)
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const root = process.argv[1];
+const elements = new Map();
+const document = {
+  querySelector(id) {
+    if (!elements.has(id)) elements.set(id, {value: '', addEventListener() {}, setAttribute() {}, textContent: '',
+      replaceChildren() {}, toggleAttribute() {}, showModal() {this.open=true;}});
+    return elements.get(id);
+  },
+  querySelectorAll: () => []
+};
+for (const [id, value] of Object.entries({size: '15', sort: 'downloads', source: 'all', task: 'all'})) {
+  document.querySelector('#'+id).value=value;
+}
+let requests=0;
+const fetch = async url => {
+  requests++;
+  assert.equal(url, '/static/catalog.json');
+  return {ok: true, json: async () => JSON.parse(fs.readFileSync(root+url, 'utf8'))};
+};
+const context = vm.createContext({document, fetch, URLSearchParams});
+vm.runInContext(fs.readFileSync(root+'/static/app.js', 'utf8'), context);
+setImmediate(async () => {
+  const get = document.querySelector;
+  assert.equal(get('#load-error').hidden, true, get('#load-error').textContent);
+  assert.match(get('#catalog').innerHTML, /timm model/);
+  assert.doesNotMatch(get('#catalog').innerHTML, /Hugging Face model/);
+  assert.equal(get('#stat-total').textContent, '2');
+  assert.equal(get('#refresh').hidden, true);
+  assert.equal(get('#static-catalog-notice').hidden, false);
+  await vm.runInContext("details('timm/resnet','timm')", context);
+  assert.equal(get('#details').open, true);
+  assert.match(get('#detail-content').innerHTML, /No static blockers/);
+  await vm.runInContext("filter='all'; load()", context);
+  assert.match(get('#catalog').innerHTML, /Hugging Face model/);
+  get('#source').value='timm';
+  await vm.runInContext("load()", context);
+  assert.doesNotMatch(get('#catalog').innerHTML, /Hugging Face model/);
+  assert.equal(requests, 1);
+});
+"""
+    subprocess.run([node, "-e", script, str(tmp_path)], check=True, capture_output=True, text=True)
 
 
 def test_refresh_feedback_is_not_hidden_by_a_closed_disclosure(client):
