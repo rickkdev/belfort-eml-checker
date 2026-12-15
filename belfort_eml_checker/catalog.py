@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -145,7 +145,7 @@ def ingest(ids):
     for model_id in dict.fromkeys(ids):
         try:
             imported.append(inspect_model(model_id))
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError):
             errors.append({"id": model_id, "error": "Could not retrieve public model metadata. Check the link or try again later."})
     return {"imported": imported, "errors": errors, "checked_at": now()}
 

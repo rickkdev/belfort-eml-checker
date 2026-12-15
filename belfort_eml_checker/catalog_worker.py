@@ -13,10 +13,6 @@ ARCHITECTURES = frozenset({
 
 
 def analyze(config: dict) -> dict:
-    import torch
-    import timm
-    from belfort_eml_checker import check_model
-
     architecture = config.get("architecture")
     classes = config.get("num_classes", 1000)
     shape = config.get("pretrained_cfg", {}).get("input_size", [3, 224, 224])
@@ -27,6 +23,10 @@ def analyze(config: dict) -> dict:
     if (not isinstance(shape, list) or len(shape) != 3 or shape[0] != 3
             or any(type(n) is not int or not 1 <= n <= 256 for n in shape)):
         raise ValueError("Expected an RGB input no larger than 256 × 256.")
+    import torch
+    import timm
+    from belfort_eml_checker import check_model
+
     torch.set_num_threads(2)
     torch.manual_seed(0)
     model = timm.create_model(architecture, pretrained=False, num_classes=classes).eval()

@@ -107,7 +107,7 @@ def test_real_bounded_graph_uses_checker():
     result = analyze({"architecture": "repvgg_a0", "num_classes": 10,
                       "pretrained_cfg": {"input_size": [3, 32, 32]}})
     assert result["parameters"] < 15_000_000
-    assert result["report"]["verdict"] in {"supported", "needs-approximation", "unsupported", "unknown"}
+    assert result["report"]["verdict"] == "needs-approximation"
     assert sum(result["report"]["counts"].values()) > 20
     assert any(op["source"] and op["occurrences"] for op in result["report"]["operations"])
     assert result["report"]["local_compile"]["status"] == "not-requested"
