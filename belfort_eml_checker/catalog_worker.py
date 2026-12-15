@@ -14,7 +14,7 @@ TORCHVISION_ARCHITECTURES = (
     "regnet_y_400mf", "regnet_y_800mf", "regnet_y_1_6gf",
 )
 TORCHAUDIO_ARCHITECTURES = {"wav2letter": "Wav2Letter", "wav2vec2_small": "wav2vec2_model",
-                            "conv_tasnet_base": "conv_tasnet_base"}
+                            "conv_tasnet_base": "conv_tasnet_base", "deepspeech_small": "DeepSpeech"}
 MAX_PARAMETERS = 15_000_000
 
 
@@ -33,6 +33,9 @@ def torchaudio_model(architecture, torch):
     elif architecture == "conv_tasnet_base":
         model = torchaudio.models.conv_tasnet_base()
         shape = (1, 1, 1024)
+    elif architecture == "deepspeech_small":
+        model = torchaudio.models.DeepSpeech(n_feature=64, n_hidden=128)
+        shape = (1, 1, 16, 64)
     else:
         model = torchaudio.models.wav2vec2_model(
             extractor_mode="group_norm", extractor_conv_layer_config=[(32, 10, 5), (32, 3, 2)],
@@ -54,7 +57,9 @@ def analyze(config: dict) -> dict:
     torch.set_num_threads(2)
     torch.manual_seed(0)
     if source == "transformers":
-        model, sample, implementation = transformer_model(config["config"], MAX_PARAMETERS)
+        model, sample, implementation, architecture = transformer_model(
+            config["config"], MAX_PARAMETERS, config.get("modality", "text"),
+        )
     elif source == "torchaudio":
         architecture = config.get("architecture")
         if not isinstance(architecture, str) or architecture not in TORCHAUDIO_ARCHITECTURES:
@@ -75,8 +80,12 @@ def analyze(config: dict) -> dict:
             unique[key] = {**op, "occurrences": 0}
         unique[key]["occurrences"] += 1
     report["operations"] = list(unique.values())
-    return {"report": report, "parameters": parameters, "input_shape": list(sample.shape),
-            "implementation": implementation}
+    result = {"report": report, "parameters": parameters,
+              "input_shape": list((sample[0] if isinstance(sample, tuple) else sample).shape),
+              "implementation": implementation}
+    if source == "transformers":
+        result["architecture"] = architecture
+    return result
 
 
 def installed_model(config, source, torch):

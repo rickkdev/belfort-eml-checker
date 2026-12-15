@@ -645,7 +645,7 @@ def test_local_sources_keep_provenance_and_fixture_labels(client, monkeypatch):
     })
     catalog.refresh(sources=("local",))
     entries = client.get("/api/models/export").json()
-    assert len(entries) == 32
+    assert len(entries) == 33
     resnet = next(m for m in entries if m["id"] == "torchvision/resnet18")
     assert resnet["url"] == "https://pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html"
     assert resnet["implementation"] == "installed-test-version"
@@ -659,7 +659,7 @@ def test_non_image_discovery_keeps_hub_tabular_metadata_and_checks_transformers(
     items = {
         "tabular-regression": {"id": "org/tabular", "library_name": "tabpfn"},
         "automatic-speech-recognition": {"id": "org/speech", "library_name": "transformers"},
-        "fill-mask": {"id": "org/text", "library_name": "transformers"},
+        "fill-mask": {"id": "org/text", "library_name": "sentence-transformers"},
     }
     config_paths = []
 
@@ -702,6 +702,18 @@ def test_cached_hub_rows_reindexed_for_new_input_types(client):
       "conv_kernel": [40, 3], "num_conv_pos_embeddings": 16, "num_conv_pos_embedding_groups": 4,
       "feat_extract_dropout": 0.0, "hidden_dropout_prob": 0.1, "gradient_checkpointing": False},
      "aten.softmax", [1, 4096]),
+    ({"model_type": "gpt2", "architectures": ["GPT2LMHeadModel"], "n_embd": 32, "n_layer": 1,
+      "n_head": 4, "n_positions": 32, "n_ctx": 32, "vocab_size": 100}, "aten.embedding", [1, 16]),
+    ({"model_type": "whisper", "architectures": ["WhisperForConditionalGeneration"], "d_model": 16,
+      "encoder_layers": 1, "decoder_layers": 1, "encoder_attention_heads": 4, "decoder_attention_heads": 4,
+      "encoder_ffn_dim": 32, "decoder_ffn_dim": 32, "max_source_positions": 32, "max_target_positions": 16,
+      "vocab_size": 100, "pad_token_id": 0, "bos_token_id": 1, "eos_token_id": 2,
+      "decoder_start_token_id": 1, "input_channels": 1, "begin_suppress_tokens": [0, 2],
+      "forced_decoder_ids": [[1, 2]]}, "aten.softmax", [1, 80, 64]),
+    ({"model_type": "audio-spectrogram-transformer", "architectures": ["ASTForAudioClassification"],
+      "hidden_size": 16, "intermediate_size": 32, "num_hidden_layers": 1, "num_attention_heads": 4,
+      "max_length": 32, "num_mel_bins": 16, "patch_size": 4, "time_stride": 4, "frequency_stride": 4},
+     "aten.softmax", [1, 32, 16]),
 ])
 def test_transformers_local_graph_has_blocker_evidence(monkeypatch, config, op, shape):
     transformers = pytest.importorskip("transformers")
@@ -711,10 +723,13 @@ def test_transformers_local_graph_has_blocker_evidence(monkeypatch, config, op, 
         pytest.fail("Must not load pretrained weights or remote config")
 
     monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", forbidden)
+    monkeypatch.setattr(transformers.PreTrainedModel, "from_pretrained", forbidden)
     monkeypatch.setattr(transformers.AutoModelForMaskedLM, "from_pretrained", forbidden)
     monkeypatch.setattr(transformers.AutoModelForCTC, "from_pretrained", forbidden)
-    result = analyze({"source": "transformers", "config": config})
+    result = analyze({"source": "transformers", "config": config,
+                      "modality": "audio" if shape[1] != 16 else "text"})
     assert result["input_shape"] == shape
+    assert result["architecture"] == config["architectures"][0]
     assert result["report"]["verdict"] == "unsupported"
     assert any(item["op"].startswith(op) and item["status"] == "unsupported"
                for item in result["report"]["operations"])
@@ -723,7 +738,8 @@ def test_transformers_local_graph_has_blocker_evidence(monkeypatch, config, op, 
 
 @pytest.mark.parametrize("extra", [
     {"auto_map": {"AutoModel": "repo--module.CustomModel"}},
-    {"architectures": ["CustomModel"]}, {"num_hidden_layers": 9999},
+    {"architectures": ["CustomModel"]}, {"architectures": ["GPT2Model"]}, {"num_hidden_layers": 9999},
+    {"hidden_size": 512, "vocab_size": 90_000, "num_hidden_layers": 1, "num_attention_heads": 8},
 ])
 def test_transformers_worker_skips_remote_custom_or_unbounded_graphs(extra):
     result = catalog.run_worker(serialized=json.dumps({
@@ -732,14 +748,45 @@ def test_transformers_worker_skips_remote_custom_or_unbounded_graphs(extra):
     assert result["skipped"] is True and "report" not in result
 
 
-def test_torchaudio_conv_tasnet_graph():
+@pytest.mark.parametrize("architecture,blocker", [
+    ("conv_tasnet_base", "conv_transpose"), ("deepspeech_small", "log_softmax"),
+])
+def test_torchaudio_audio_graph(architecture, blocker):
     pytest.importorskip("torchaudio", exc_type=ImportError)
     from belfort_eml_checker.catalog_worker import analyze
-    result = analyze({"source": "torchaudio", "architecture": "conv_tasnet_base"})
+    result = analyze({"source": "torchaudio", "architecture": architecture})
     assert result["implementation"].startswith("torchaudio ")
     assert result["report"]["local_compile"]["status"] == "not-requested"
-    assert any("conv_transpose" in item["op"] and item["status"] == "unsupported"
+    assert any(blocker in item["op"] and item["status"] == "unsupported"
                for item in result["report"]["operations"])
+
+
+def test_hub_batch_resumes_from_saved_rows_and_honors_deadline(client, monkeypatch):
+    monkeypatch.setattr(catalog, "hf_records", lambda *args, **kwargs: ())
+    monkeypatch.setattr(catalog, "HUB_ANALYSIS_WORKERS", 1)
+    monkeypatch.setattr(catalog, "HUB_ANALYSIS_SECONDS", 3)
+    clock = [0.0]
+    monkeypatch.setattr(catalog, "monotonic", lambda: clock[0])
+    visited = []
+    for name, task in (("speech", "automatic-speech-recognition"), ("words", "fill-mask")):
+        catalog.save(catalog.hf_record(f"org/{name}", {"pipeline_tag": task, "sha": "a" * 40}))
+
+    def analysis(record, implementation, **_):
+        visited.append((record["id"], catalog.remaining_time(75)))
+        if record["id"] == "org/words":
+            clock[0] += 3
+        record["verdict"] = "unsupported"
+        record["_analysis_key"] = [record["revision"], implementation]
+        return True, False
+
+    monkeypatch.setattr(catalog, "hf_analysis", analysis)
+    outcome = catalog.refresh(sources=("hf-text-audio",))
+    assert outcome["analyzed"] == 1
+    assert "budget" in outcome["errors"][0]["error"]
+    assert visited == [("org/speech", 3), ("org/words", 3)]
+    assert catalog.find_record("org/words")["verdict"] == "not-analyzed"
+    catalog.refresh(sources=("hf-text-audio",))
+    assert visited[2:] == [("org/words", 3)]
 
 
 def test_legacy_sqlite_data_is_migrated(client):

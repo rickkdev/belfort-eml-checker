@@ -138,9 +138,11 @@ and parameter count, source and input type, inspect operation reports, and expor
 filtered shortlist across all pages as JSON. Paste a Hugging Face model root link, a collection
 link, or a `/models?search=…` listing URL. Listings preserve library, author, task
 and sort filters, following at most two pages of eight results. Collections
-remain capped at 12 models. Selected small BERT, DistilBERT, RoBERTa, Wav2Vec2
-and HuBERT graphs use only a revision-pinned public config and locally installed
-Transformers code (no remote code or weights). Other Hub models, including
+remain capped at 12 models. Native Transformers text and audio architectures
+are screened using only revision-pinned public config JSON (no remote code or weights).
+The native class is instantiated on the meta device to check the 15M parameter limit
+before allocating random weights. Reports cover one fixed-shape forward pass
+without KV caching, not model-repository wrappers or preprocessing. Other Hub models, including
 unsupported tabular libraries, remain metadata-only, never assumed compatible.
 
 **Refresh catalog** starts a background job. The page shows progress as rows
@@ -156,6 +158,9 @@ if an upstream request fails. Unchanged analyses are reused.
 For a synchronous run, use `.venv/bin/belfort-model-catalog --refresh`.
 For a smaller run, add `--sources hf onnx timm --max-hf 150 --max-timm 10`;
 add `--force` to rerun unchanged analyses.
+Use `--sources hf-text-audio` to discover more text and audio entries and continue
+screening already saved models. Each text/audio pass has a 180-second budget,
+and each graph worker has a 75-second timeout (or less if the pass is ending).
 
 To publish the saved catalog without a Python server, export a read-only snapshot:
 
