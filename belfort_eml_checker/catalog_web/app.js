@@ -3,19 +3,21 @@ const staticCatalog = $('body[data-static-catalog]') !== null;
 let filter = 'candidates', page = 1, totalPages = 0, busy = false, loading = 0;
 let searchTimer, pollTimer, scraping = false, detailRequest = 0;
 let snapshot;
-const labels = {'supported':'No static blockers','needs-approximation':'Needs approximation','unsupported':'Known blockers','unknown':'Unknown operations','not-analyzed':'Not analyzed'};
+const labels = {'supported':'No static blockers','needs-approximation':'Needs approximation','unsupported':'Known blockers','unknown':'Unknown operations','not-analyzed':'Not verifiable'};
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const number = n => new Intl.NumberFormat('en', {notation:'compact',maximumFractionDigits:1}).format(n);
-const badge = m => `<span class="status ${escape(m.verdict)}">${escape(labels[m.verdict] || 'Unverified')}</span>`;
+const badge = m => `<span class="status ${escape(m.verdict)}">${escape(labels[m.verdict] || 'Not verifiable')}</span>`;
+const modelNote = m => m.note?.replace('compatibility is unverified','compatibility could not be verified')
+  .replace('this model remains unverified','this model could not be verified');
 const approximationHelp = 'Encrypted math here uses addition and multiplication. To run functions like ReLU or GELU, replace them with a polynomial fitted to the values your model sees. Test accuracy on real inputs; this verdict does not guarantee encrypted execution.';
 const modelBadge = m => m.verdict==='needs-approximation'
   ? `<details class="verdict-help"><summary class="status needs-approximation">${labels[m.verdict]} <span aria-hidden="true">i</span></summary><p>${approximationHelp}</p></details>`
   : badge(m);
 function summary(m) {
-  if(!m.report?.counts) return m.note || 'Metadata only. This architecture has not been checked.';
+  if(!m.report?.counts) return modelNote(m) || 'Metadata only. This architecture has not been checked.';
   const c=m.report.counts;
   if(c.unsupported) return `${c.unsupported} unsupported operations. Inspect the report for suggested changes.`;
-  if(c.unknown) return `${c.unknown} operations need more evidence. Not a verified candidate.`;
+  if(c.unknown) return `${c.unknown} operations need more evidence. The static check could not verify this graph.`;
   if(c['needs-approximation']) return `${c['needs-approximation']} activation operations need polynomial calibration and accuracy validation.`;
   return 'No static blockers found. Backend compilation and encrypted execution are not verified.';
 }
@@ -45,19 +47,20 @@ function render(data) {
   $('#stat-total').textContent=stats.total.toLocaleString();
   $('#stat-candidates').textContent=stats.candidates.toLocaleString();
   $('#stat-blocked').textContent=stats.blocked.toLocaleString();
-  $('#stat-unverified')?.replaceChildren(stats.unverified.toLocaleString());
+  $('#stat-unverified')?.replaceChildren((stats.not_verifiable??stats.unverified).toLocaleString());
   $('#result-count').textContent=total?`${((page-1)*page_size+1).toLocaleString()}–${((page-1)*page_size+models.length).toLocaleString()} of ${total.toLocaleString()} models`:'0 models shown';
   $('#pagination')?.toggleAttribute('hidden',totalPages<=1);
   $('#previous-page')?.toggleAttribute('disabled',page<=1);
   $('#next-page')?.toggleAttribute('disabled',page>=totalPages);
   $('#page-info')?.replaceChildren(`Page ${page} of ${totalPages}`);
   $('#catalog').setAttribute('aria-busy','false');
-  $('#catalog').innerHTML=models.length?models.map(m=>`<article class="model-card"><div class="card-top"><span class="source">${escape(m.source)}${m.task&&m.task!=='unlisted'?' / '+escape(m.task.replaceAll('-', ' ').toUpperCase()):''}</span>${modelBadge(m)}</div><h3>${escape(m.name||m.id.split('/').at(-1))}</h3><span class="owner">${escape(m.author||(m.id.includes('/')?m.id.split('/')[0]:m.source))} / ${escape(m.architecture||'architecture unverified')}</span>${modelMetadata(m)}<p class="model-summary">${escape(m.source==='Local reference'?'Untrained compatibility fixture. '+summary(m):summary(m))}</p>${fheCost(m)}<div class="card-bottom"><span>${m.report?.counts?Object.values(m.report.counts).reduce((a,b)=>a+b,0)+' graph ops':'Metadata imported'}</span><button class="report-button" data-id="${escape(m.id)}" data-source="${escape(m.source)}">View report ↗</button></div></article>`).join(''):`<div class="empty"><strong>${stats.total?'No models match these filters.':'Your catalog starts here.'}</strong>${stats.total?'Try all models, a different size, or a broader search.':'Refresh to discover Hugging Face, timm, ONNX Model Zoo, torchvision and local reference models.'}<br><button class="secondary" id="empty-action">${stats.total?'Clear filters':'Discover models'}</button></div>`;
+  $('#catalog').innerHTML=models.length?models.map(m=>`<article class="model-card"><div class="card-top"><span class="source">${escape(m.source)}${m.task&&m.task!=='unlisted'?' / '+escape(m.task.replaceAll('-', ' ').toUpperCase()):''}</span>${modelBadge(m)}</div><h3>${escape(m.name||m.id.split('/').at(-1))}</h3><span class="owner">${escape(m.author||(m.id.includes('/')?m.id.split('/')[0]:m.source))} / ${escape(m.architecture||'architecture not identified')}</span>${modelMetadata(m)}<p class="model-summary">${escape(m.source==='Local reference'?'Untrained compatibility fixture. '+summary(m):summary(m))}</p>${fheCost(m)}<div class="card-bottom"><span>${m.report?.counts?Object.values(m.report.counts).reduce((a,b)=>a+b,0)+' graph ops':'Metadata imported'}</span><button class="report-button" data-id="${escape(m.id)}" data-source="${escape(m.source)}">View report ↗</button></div></article>`).join(''):`<div class="empty"><strong>${stats.total?'No models match these filters.':'Your catalog starts here.'}</strong>${stats.total?'Try all models, a different size, or a broader search.':'Refresh to discover Hugging Face, timm, ONNX Model Zoo, torchvision and local reference models.'}<br><button class="secondary" id="empty-action">${stats.total?'Clear filters':'Discover models'}</button></div>`;
   $('#empty-action')?.addEventListener('click',()=>stats.total?clearFilters():runImport(null));
   if(latest) $('#updated').textContent=`Last checked ${new Date(latest).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}`;
 }
 function clearFilters(query=''){filter='all';$('#search').value=query;$('#size').value='all';for(const id of ['#source','#task']){const select=$(id);if(select)select.value='all';}syncTabs();resetPage();}
-function syncTabs(){document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===filter)));}
+function syncTabs(){document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(filterKey(b.dataset.filter)===filter)));}
+const filterKey = value => value==='unverified'?'not-verifiable':value;
 function params(){return new URLSearchParams({q:$('#search').value.trim(),size:$('#size').value,sort:$('#sort').value,source:$('#source')?.value??'all',input_type:$('#task')?.value??'all',filter});}
 async function json(url, options){
   const response=await fetch(url, options);
@@ -66,18 +69,18 @@ async function json(url, options){
   return data;
 }
 const candidates = m => ['supported','needs-approximation'].includes(m.verdict);
-const unverified = m => ['not-analyzed','unknown'].includes(m.verdict);
+const notVerifiable = m => ['not-analyzed','unknown'].includes(m.verdict);
 function catalogSnapshot(){
   return snapshot ??= json('/static/catalog.json').catch(error=>{snapshot=null;throw error;});
 }
 async function staticModels(query){
   const all=await catalogSnapshot();
   const q=query.get('q').toLowerCase(), source=query.get('source'), input=query.get('input_type');
-  const verdict=query.get('filter'), size=query.get('size'), sort=query.get('sort');
+  const verdict=filterKey(query.get('filter')), size=query.get('size'), sort=query.get('sort');
   const models=all.filter(m=>
     [m.id,m.name,m.architecture,m.task].map(value=>value??'').join(' ').toLowerCase().includes(q) &&
     (source==='all'||m.source===source) && (input==='all'||m.input_type===input) &&
-    (verdict==='all'||(verdict==='candidates'?candidates(m):verdict==='unverified'?unverified(m):m.verdict===verdict)) &&
+    (verdict==='all'||(verdict==='candidates'?candidates(m):verdict==='not-verifiable'?notVerifiable(m):m.verdict===verdict)) &&
     (size==='all'||(m.parameters!=null&&m.parameters<=Number(size)*1e6)));
   const byId=(a,b)=>a.id.localeCompare(b.id);
   if(sort==='name'){
@@ -95,12 +98,12 @@ async function staticModels(query){
 async function staticPage(query){
   const all=await catalogSnapshot(), models=await staticModels(query), pageSize=48;
   const totalPages=Math.ceil(models.length/pageSize), currentPage=Math.min(Number(query.get('page')),Math.max(1,totalPages));
-  const stats={total:all.length,candidates:0,blocked:0,unverified:0};
+  const stats={total:all.length,candidates:0,blocked:0,not_verifiable:0};
   let latest=null;
   for(const m of all){
     if(candidates(m))stats.candidates++;
     if(m.verdict==='unsupported')stats.blocked++;
-    if(unverified(m))stats.unverified++;
+    if(notVerifiable(m))stats.not_verifiable++;
     if(m.checked_at && (!latest||m.checked_at>latest))latest=m.checked_at;
   }
   return {models:models.slice((currentPage-1)*pageSize,currentPage*pageSize),total:models.length,
@@ -148,7 +151,7 @@ async function runImport(link){
     if(!link){showProgress(data);return;}
     clearFilters(data.imported.length===1?data.imported[0].id:'');
     const checked=data.imported.filter(m=>m.report).length;
-    feedback(`${data.imported.length} ${data.imported.length===1?'entry':'entries'} imported · ${checked} locally analyzed · ${data.imported.length-checked} unverified.${data.errors.length?' '+data.errors.length+' could not be fetched: '+data.errors.map(e=>e.id).join(', '):''}${!data.imported.length?' No public models were found for this link.':''}`);
+    feedback(`${data.imported.length} ${data.imported.length===1?'entry':'entries'} imported · ${checked} locally analyzed · ${data.imported.filter(notVerifiable).length} not verifiable.${data.errors.length?' '+data.errors.length+' could not be fetched: '+data.errors.map(e=>e.id).join(', '):''}${!data.imported.length?' No public models were found for this link.':''}`);
   }catch(e){feedback(e.message,true);if(e.status===409)load();}
   finally{busy=false;syncBusy();}
 }
@@ -164,7 +167,7 @@ async function details(id,source){
   if(token!==detailRequest)return;
   const ops=m.report?.operations||[];
   const order={'unsupported':0,'unknown':1,'needs-approximation':2,'supported':3};
-  $('#detail-content').innerHTML=`<h2>${escape(m.id)}</h2>${badge(m)}${m.verdict==='needs-approximation'?`<p class="detail-approximation">${approximationHelp}</p>`:''}<p class="detail-meta"><a href="${escape(m.url)}" target="_blank" rel="noreferrer">Open source / ${escape(m.source)} ↗</a><br>License: ${escape(typeof m.license==='string'?m.license:JSON.stringify(m.license))} · Checked: ${escape(new Date(m.checked_at).toLocaleString())}<br>Revision: <code>${escape(m.revision||'unavailable')}</code>${m.implementation?'<br>Implementation: '+escape(m.implementation):''}${m.input_shape?'<br>Input: ['+m.input_shape.join(', ')+'] · Random weights · Eval mode':''}</p><p class="detail-note">${escape(m.note||'This is a static check of a locally constructed architecture, not the downloaded trained model. No MLIR compilation or encrypted inference was run. CKKS depth and accuracy are not measured.')}</p>${fheCost(m,true)}${ops.length?'<h3>Operation evidence</h3><p class="detail-meta">Repeated operations are grouped. Suggestions come directly from the checker.</p>':''}${[...ops].sort((a,b)=>order[a.status]-order[b.status]).map(op=>`<section class="operation"><div class="operation-title">${badge({verdict:op.status})}<code>${escape(op.op)}</code><small>×${op.occurrences}</small></div><p>${escape(op.reason)}</p>${op.fix?'<p><strong>Suggested change:</strong> '+escape(op.fix)+'</p>':''}${op.accuracy?'<p><strong>Accuracy:</strong> '+escape(op.accuracy)+'</p>':''}<small>Source: ${escape(op.source)}</small></section>`).join('')}`;
+  $('#detail-content').innerHTML=`<h2>${escape(m.id)}</h2>${badge(m)}${m.verdict==='needs-approximation'?`<p class="detail-approximation">${approximationHelp}</p>`:''}<p class="detail-meta"><a href="${escape(m.url)}" target="_blank" rel="noreferrer">Open source / ${escape(m.source)} ↗</a><br>License: ${escape(typeof m.license==='string'?m.license:JSON.stringify(m.license))} · Checked: ${escape(new Date(m.checked_at).toLocaleString())}<br>Revision: <code>${escape(m.revision||'unavailable')}</code>${m.implementation?'<br>Implementation: '+escape(m.implementation):''}${m.input_shape?'<br>Input: ['+m.input_shape.join(', ')+'] · Random weights · Eval mode':''}</p><p class="detail-note">${escape(modelNote(m)||(m.verdict==='not-analyzed'?summary(m):'This is a static check of a locally constructed architecture, not the downloaded trained model. No MLIR compilation or encrypted inference was run. CKKS depth and accuracy are not measured.'))}</p>${fheCost(m,true)}${ops.length?'<h3>Operation evidence</h3><p class="detail-meta">Repeated operations are grouped. Suggestions come directly from the checker.</p>':''}${[...ops].sort((a,b)=>order[a.status]-order[b.status]).map(op=>`<section class="operation"><div class="operation-title">${badge({verdict:op.status})}<code>${escape(op.op)}</code><small>×${op.occurrences}</small></div><p>${escape(op.reason)}</p>${op.fix?'<p><strong>Suggested change:</strong> '+escape(op.fix)+'</p>':''}${op.accuracy?'<p><strong>Accuracy:</strong> '+escape(op.accuracy)+'</p>':''}<small>Source: ${escape(op.source)}</small></section>`).join('')}`;
   $('#details').showModal();
 }
 $('#search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(resetPage,250);});
@@ -172,7 +175,12 @@ $('#size').addEventListener('change',resetPage);$('#sort').addEventListener('cha
 $('#source')?.addEventListener('change',resetPage);$('#task')?.addEventListener('change',resetPage);
 $('#previous-page')?.addEventListener('click',()=>{if(page>1){page--;load();}});
 $('#next-page')?.addEventListener('click',()=>{if(page<totalPages){page++;load();}});
-document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filter=b.dataset.filter;if(['all','unverified'].includes(filter))$('#size').value='all';syncTabs();resetPage();}));
+document.querySelectorAll('[data-filter]').forEach(b=>{
+  const value=filterKey(b.dataset.filter);
+  if(value==='not-verifiable')b.textContent='Not verifiable';
+  if(value==='candidates')b.textContent='Passes static check';
+  b.addEventListener('click',()=>{filter=value;if(['all','not-verifiable'].includes(filter))$('#size').value='all';syncTabs();resetPage();});
+});
 if(staticCatalog){
   $('.import-disclosure').hidden=true;
   $('#refresh').hidden=true;

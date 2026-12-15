@@ -66,9 +66,13 @@ def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeyp
 def test_method_explains_all_catalog_verdicts(client):
     html = client.get("/").text
     legend = html.split('<dl class="verdict-legend">')[1].split("</dl>")[0]
-    for label in ("No static blockers", "Needs approximation", "Known blockers", "Unknown operations", "Not analyzed"):
+    for label in ("No static blockers", "Needs approximation", "Known blockers", "Unknown operations", "Not verifiable"):
         assert f"<dt>{label}</dt><dd>" in legend
     assert "Test accuracy on real inputs." in legend
+    assert "custom Python code" in legend and "do not execute repository code or download weights" in legend
+    assert ">Passes static check</button>" in html
+    assert "<strong>Passes static check</strong> includes graphs with no unsupported or unknown operations." in html
+    assert "Encrypted execution was not tested." in html
 
 
 def test_static_export_includes_frontend_and_public_reports(client, tmp_path, monkeypatch, capsys):
@@ -123,7 +127,7 @@ const elements = new Map();
 const document = {
   querySelector(id) {
     if (!elements.has(id)) elements.set(id, {value: '', addEventListener() {}, setAttribute() {}, textContent: '',
-      replaceChildren() {}, toggleAttribute() {}, showModal() {this.open=true;}});
+      replaceChildren(value) {this.textContent=value;}, toggleAttribute() {}, showModal() {this.open=true;}});
     return elements.get(id);
   },
   querySelectorAll: () => []
@@ -167,10 +171,17 @@ setImmediate(async () => {
     assert.deepEqual([...get('#catalog').innerHTML.matchAll(/<h3>(.*?)<\/h3>/g)].map(match=>match[1]), names);
   }
   assert.match(get('#catalog').innerHTML, /★<\/span> 0<\/strong>HF likes/);
-  assert.match(get('#catalog').innerHTML, /Publisher \/ architecture unverified/);
+  assert.match(get('#catalog').innerHTML, /Publisher \/ architecture not identified/);
+  assert.match(get('#catalog').innerHTML, /Not verifiable/);
   assert.match(get('#catalog').innerHTML, /IMAGE CLASSIFICATION/);
   assert.match(get('#catalog').innerHTML, /mit, &lt;custom&gt;/);
   assert.match(get('#catalog').innerHTML, /<time datetime="2025-02-01T00:00:00Z">Feb 1, 2025<\/time>/);
+  for (const value of ['unverified', 'not-verifiable']) {
+    await vm.runInContext(`filter='${value}'; load()`, context);
+    assert.match(get('#catalog').innerHTML, /Current model/);
+    assert.equal(get('#stat-unverified').textContent, '3');
+  }
+  await vm.runInContext("filter='all'", context);
   get('#source').value='timm';
   get('#task').value='all';
   await vm.runInContext("load()", context);
@@ -272,6 +283,21 @@ def test_revision_pinned_config_only_passes_structural_fields(client, monkeypatc
     model = client.post("/api/import", json={"link": "timm/resnet18"}).json()["imported"][0]
     assert model["verdict"] == "unsupported"
     assert paths[-1] == "timm/resnet18/raw/" + "b" * 40 + "/config.json"
+
+
+def test_hub_custom_python_is_reported_without_executing_it(client, monkeypatch):
+    def hub_json(path):
+        if path == "api/models/org/custom":
+            return {"library_name": "transformers", "pipeline_tag": "text-classification", "sha": "a" * 40}
+        assert path == "org/custom/raw/" + "a" * 40 + "/config.json"
+        return {"model_type": "bert", "auto_map": {"AutoModel": "custom.CustomModel"}}
+
+    monkeypatch.setattr(catalog, "hf_json", hub_json)
+    monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Must not analyze custom repository code"))
+    model = client.post("/api/import", json={"link": "https://huggingface.co/org/custom"}).json()["imported"][0]
+    assert model["verdict"] == "not-analyzed"
+    assert model["note"] == "This configuration declares custom Python code. Repository code is not executed."
+    assert "report" not in model
 
 
 def test_config_redirect_cannot_request_weights(monkeypatch):
@@ -632,6 +658,7 @@ def test_hub_config_rate_limit_defers_remaining_analysis(client, monkeypatch):
     assert len(calls) == len(result["errors"]) == 1
     assert result["imported"] == 3 and result["analyzed"] == result["processed"] == 0
     assert client.get("/api/models?filter=unverified").json()["total"] == 3
+    assert client.get("/api/models?filter=not-verifiable").json()["total"] == 3
 
 
 @pytest.mark.parametrize("status", [200, 307, 429])
@@ -996,7 +1023,8 @@ def test_model_queries_and_full_detail_at_scale(client):
     listing = client.get("/api/models", params={"page": 2}).json()
     assert listing["models"][0]["id"] == "org/model-2551"
     assert (listing["total"], listing["page"], listing["page_size"], listing["total_pages"]) == (2600, 2, 48, 55)
-    assert listing["stats"] == {"total": 2600, "candidates": 1300, "blocked": 650, "unverified": 650}
+    assert listing["stats"] == {"total": 2600, "candidates": 1300, "blocked": 650,
+                                "unverified": 650, "not_verifiable": 650}
     assert listing["sources"] == ["Hugging Face", "timm"]
     assert listing["latest_checked_at"] == "2026-12-15T11:00:00+00:00"
     params = {"q": "nEeDlE", "source": "timm", "input_type": "image", "filter": "candidates",
@@ -1011,6 +1039,9 @@ def test_model_queries_and_full_detail_at_scale(client):
     assert client.get("/api/models", params={"page": 9999}).json()["page"] == 55
     assert client.get("/api/models", params={"q": "%"}).json()["total"] == 0
     assert client.get("/api/models", params={"filter": "unverified", "input_type": "text"}).json()["total"] == 650
+    query = {"filter": "not-verifiable", "input_type": "text"}
+    assert (client.get("/api/models/export", params=query).json()
+            == client.get("/api/models/export", params={**query, "filter": "unverified"}).json())
     assert client.get("/api/models/missing/model").status_code == 404
     for field, value in (("page", 0), ("page_size", 1000), ("sort", "invalid"), ("size", "-1")):
         assert client.get("/api/models", params={field: value}).status_code == 422

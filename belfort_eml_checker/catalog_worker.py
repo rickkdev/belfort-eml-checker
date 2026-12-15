@@ -166,7 +166,7 @@ if __name__ == "__main__":
     except OutsideBounds as exc:
         result = {"error": str(exc), "skipped": True}
     except MemoryError:
-        result = {"error": "The isolated analyzer ran out of memory; this model remains unverified."}
+        result = {"error": "The isolated analyzer ran out of memory; this model could not be verified."}
     except Exception as exc:
         result = {"error": f"Local analysis unavailable: {type(exc).__name__}: {str(exc)[:300]}"}
     print(json.dumps(result))
