@@ -21,7 +21,7 @@ function render() {
   const source=$('#source').value, task=$('#task').value;
   visible=models.filter(m=>(`${m.id} ${m.architecture||''} ${m.task}`).toLowerCase().includes(query))
     .filter(m=>source==='all'||m.source===source)
-    .filter(m=>task==='all'||m.task===task||(task==='other'&&!['image-classification','tabular','time-series'].includes(m.task)))
+    .filter(m=>task==='all'||m.input_type===task)
     .filter(m=>filter==='all'||(filter==='candidates'?candidate(m):filter==='unverified'?['not-analyzed','unknown'].includes(m.verdict):m.verdict===filter))
     .filter(m=>size==='all'||(m.parameters && m.parameters<=Number(size)*1e6));
   const sort=$('#sort').value;
