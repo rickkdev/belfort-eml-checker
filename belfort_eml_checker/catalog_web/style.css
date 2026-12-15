@@ -11,6 +11,11 @@
   background-size:10px 6px;
 }
 .verdict-help{position:relative;margin-left:auto}
+.card-source{display:flex;align-items:center;gap:8px;flex:1;min-width:0;overflow-wrap:anywhere}
+.provider-icon{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text-muted)}
+.provider-icon svg{width:18px;height:18px}
+a.provider-icon:hover,a.provider-icon:focus-visible{border-color:var(--accent);background:var(--soft)}
+a.provider-icon:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .verdict-help summary{display:inline-flex;align-items:center;gap:4px;cursor:pointer;list-style:none;white-space:nowrap}
 .verdict-help summary::-webkit-details-marker{display:none}
 .verdict-help summary span{display:inline-grid;place-items:center;width:12px;height:12px;border:1px solid currentColor;border-radius:50%;font:600 9px/1 var(--font)}
