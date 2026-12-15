@@ -200,9 +200,10 @@ def select_models(q, source, input_kind, verdict, size, sort, *, page=None, page
         clauses.append("parameters <= ?")
         params.append(int(size) * 1_000_000)
     order = {"name": "display_name(data, model_id)", "parameters": "parameters ASC NULLS LAST",
-             "downloads": "downloads DESC NULLS LAST"}.get(sort)
+             "downloads": "downloads DESC NULLS LAST", "likes": "json_extract(data, '$.likes') DESC NULLS LAST",
+             "last_modified": "julianday(json_extract(data, '$.last_modified')) DESC NULLS LAST"}.get(sort)
     if order is None:
-        raise HTTPException(422, "Use downloads, parameters, or name for sorting.")
+        raise HTTPException(422, "Use downloads, likes, last_modified, parameters, or name for sorting.")
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     with connect() as conn:
         if sort == "name":
@@ -402,8 +403,9 @@ def hf_record(model_id, info):
                         if isinstance(tag, str) and tag.startswith("license:")), "not listed")
     task = info.get("pipeline_tag") or "unlisted"
     return {"id": model_id, "url": "https://huggingface.co/" + model_id,
-            "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads", 0),
-            "likes": info.get("likes", 0), "task": task, "input_type": input_type(task),
+            "source": "Hugging Face", "library_name": info.get("library_name"), "downloads": info.get("downloads"),
+            "likes": info.get("likes"), "author": info.get("author"), "last_modified": info.get("lastModified"),
+            "task": task, "input_type": input_type(task),
             "license": (info.get("cardData") or {}).get("license", license_tag),
             "revision": info.get("sha"), "checked_at": now(), "verdict": "not-analyzed",
             "note": ("Metadata only. This Hub revision has not been screened locally."
@@ -595,7 +597,8 @@ def hf_records(limit, on_error, *, targeted_only=False):
         if not quota or (targeted_only and filters.get("pipeline_tag") not in AUDIO_TASKS | TEXT_TASKS):
             continue
         params = {"sort": "downloads", "direction": -1, "limit": min(HF_PAGE_SIZE, quota),
-                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags"], **filters}
+                  "expand[]": ["sha", "library_name", "pipeline_tag", "downloads", "likes", "tags", "author",
+                               "lastModified"], **filters}
         try:
             remaining = quota
             for page in listing_pages(params, pages=(quota + HF_PAGE_SIZE - 1) // HF_PAGE_SIZE + 3,

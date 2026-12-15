@@ -29,6 +29,15 @@ function fheCost(model, detailed=false) {
     <div><dt>Bootstrap risk</dt><dd class="fhe-risk">${escape(cost.bootstrap_risk)}</dd></div>
   </dl>${detailed?`<p>Depth follows the longest chain of multiplications and approximations. Total approximation count alone overstates depth when branches run in parallel. Unmodeled operations are not counted.</p><p>Heuristic risk bands: low 0–${escape(cost.low_depth_limit)}, medium ${escape(cost.low_depth_limit+1)}–${escape(cost.medium_depth_limit)}, high ${escape(cost.medium_depth_limit+1)}+. Actual CKKS parameters and bootstrapping require Belfort’s server-side compile stage; these estimates do not verify encrypted compatibility.</p>`:''}</section>`;
 }
+function modelMetadata(m) {
+  const likes=Number.isFinite(m.likes)?`<div><strong><span aria-hidden="true">★</span> ${number(m.likes)}</strong>HF likes</div>`:'';
+  const downloads=Number.isFinite(m.downloads)?`<div><strong>${number(m.downloads)}</strong>downloads / month</div>`:'';
+  const license=(Array.isArray(m.license)?m.license:[m.license])
+    .filter(value=>typeof value==='string'&&value&&!/^not listed/i.test(value)).join(', ');
+  const modified=Date.parse(m.last_modified);
+  const date=Number.isFinite(modified)?new Date(modified).toLocaleDateString('en', {dateStyle:'medium',timeZone:'UTC'}):'';
+  return `<div class="model-meta"><div><strong>${m.parameters?number(m.parameters):'—'}</strong>parameters</div>${likes}${downloads}<div><strong>${m.input_shape?m.input_shape.slice(1).join(' × '):'—'}</strong>input shape</div></div>${license||date?`<dl class="model-details-meta">${license?`<div><dt>License</dt><dd>${escape(license)}</dd></div>`:''}${date?`<div><dt>Updated</dt><dd><time datetime="${escape(m.last_modified)}">${escape(date)}</time></dd></div>`:''}</dl>`:''}`;
+}
 function render(data) {
   const {models, total, page_size, stats, latest_checked_at: latest} = data;
   page=data.page;
@@ -43,7 +52,7 @@ function render(data) {
   $('#next-page')?.toggleAttribute('disabled',page>=totalPages);
   $('#page-info')?.replaceChildren(`Page ${page} of ${totalPages}`);
   $('#catalog').setAttribute('aria-busy','false');
-  $('#catalog').innerHTML=models.length?models.map(m=>`<article class="model-card"><div class="card-top"><span class="source">${escape(m.source)} / ${escape(m.task==='image-classification'?'VISION':(m.task||'unlisted').toUpperCase())}</span>${modelBadge(m)}</div><h3>${escape(m.name||m.id.split('/').at(-1))}</h3><span class="owner">${escape(m.id.includes('/')?m.id.split('/')[0]:m.source)} / ${escape(m.architecture||'architecture unverified')}</span><div class="model-meta"><div><strong>${m.parameters?number(m.parameters):'—'}</strong>parameters</div><div><strong>${m.downloads==null?'—':number(m.downloads)}</strong>downloads / month</div><div><strong>${m.input_shape?m.input_shape.slice(1).join(' × '):'—'}</strong>input shape</div></div><p class="model-summary">${escape(m.source==='Local reference'?'Untrained compatibility fixture. '+summary(m):summary(m))}</p>${fheCost(m)}<div class="card-bottom"><span>${m.report?.counts?Object.values(m.report.counts).reduce((a,b)=>a+b,0)+' graph ops':'Metadata imported'}</span><button class="report-button" data-id="${escape(m.id)}" data-source="${escape(m.source)}">View report ↗</button></div></article>`).join(''):`<div class="empty"><strong>${stats.total?'No models match these filters.':'Your catalog starts here.'}</strong>${stats.total?'Try all models, a different size, or a broader search.':'Refresh to discover Hugging Face, timm, ONNX Model Zoo, torchvision and local reference models.'}<br><button class="secondary" id="empty-action">${stats.total?'Clear filters':'Discover models'}</button></div>`;
+  $('#catalog').innerHTML=models.length?models.map(m=>`<article class="model-card"><div class="card-top"><span class="source">${escape(m.source)}${m.task&&m.task!=='unlisted'?' / '+escape(m.task.replaceAll('-', ' ').toUpperCase()):''}</span>${modelBadge(m)}</div><h3>${escape(m.name||m.id.split('/').at(-1))}</h3><span class="owner">${escape(m.author||(m.id.includes('/')?m.id.split('/')[0]:m.source))} / ${escape(m.architecture||'architecture unverified')}</span>${modelMetadata(m)}<p class="model-summary">${escape(m.source==='Local reference'?'Untrained compatibility fixture. '+summary(m):summary(m))}</p>${fheCost(m)}<div class="card-bottom"><span>${m.report?.counts?Object.values(m.report.counts).reduce((a,b)=>a+b,0)+' graph ops':'Metadata imported'}</span><button class="report-button" data-id="${escape(m.id)}" data-source="${escape(m.source)}">View report ↗</button></div></article>`).join(''):`<div class="empty"><strong>${stats.total?'No models match these filters.':'Your catalog starts here.'}</strong>${stats.total?'Try all models, a different size, or a broader search.':'Refresh to discover Hugging Face, timm, ONNX Model Zoo, torchvision and local reference models.'}<br><button class="secondary" id="empty-action">${stats.total?'Clear filters':'Discover models'}</button></div>`;
   $('#empty-action')?.addEventListener('click',()=>stats.total?clearFilters():runImport(null));
   if(latest) $('#updated').textContent=`Last checked ${new Date(latest).toLocaleString([], {dateStyle:'medium',timeStyle:'short'})}`;
 }
@@ -76,6 +85,11 @@ async function staticModels(query){
     models.sort((a,b)=>name(a).localeCompare(name(b), 'en', {sensitivity:'base'})||byId(a,b));
   }
   if(sort==='parameters')models.sort((a,b)=>(a.parameters??Infinity)-(b.parameters??Infinity)||byId(a,b));
+  if(['likes','last_modified'].includes(sort)){
+    const value=m=>sort==='likes'?m.likes:Date.parse(m.last_modified);
+    const rank=m=>Number.isFinite(value(m))?value(m):-Infinity;
+    models.sort((a,b)=>rank(b)-rank(a)||byId(a,b));
+  }
   return models;
 }
 async function staticPage(query){
