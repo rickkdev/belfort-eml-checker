@@ -63,6 +63,16 @@ def arg(node: Node, name: str, index: int, default=None):
     return node.kwargs.get(name, node.args[index] if len(node.args) > index else default)
 
 
+def exact_multiplicative_variant(node: Node, op: str) -> bool:
+    if op == "div":
+        other = arg(node, "other", 1)
+        return isinstance(other, (int, float)) and other != 0 and arg(node, "rounding_mode", 2) is None
+    if op == "pow":
+        exponent = arg(node, "exponent", 1)
+        return isinstance(arg(node, "self", 0), Node) and type(exponent) is int and exponent == 2
+    return False
+
+
 def shape(value):
     return getattr(value.meta.get("val"), "shape", None) if isinstance(value, Node) else None
 
@@ -226,12 +236,7 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
     if op in ELEMENTWISE:
         if not secret:
             return PLAINTEXT
-        other = arg(node, "other", 1)
-        if (op == "div" and isinstance(other, (int, float)) and other != 0
-                and arg(node, "rounding_mode", 2) is None):
-            return SUPPORTED
-        expr = arg(node, "exponent", 1)
-        if op == "pow" and isinstance(node.args[0], Node) and type(expr) is int and expr == 2:
+        if exact_multiplicative_variant(node, op):
             return SUPPORTED
         if op == "div":
             return unknown(

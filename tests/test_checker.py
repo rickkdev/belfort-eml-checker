@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import operator
 from pathlib import Path
 import runpy
 
@@ -86,6 +87,20 @@ def test_symbolic_export_does_not_count_unknown_approximations():
     assert report.verdict == "unknown"
     assert report.fhe_cost.approximation_ops == 0
     assert report.fhe_cost.sequential_depth == 0
+
+
+@pytest.mark.parametrize("operation", [operator.mul, torch.pow, operator.truediv])
+def test_symbolic_export_counts_equivalent_multiplications(operation):
+    class Model(nn.Module):
+        def forward(self, x):
+            return operation(x, x if operation is operator.mul else 2)
+
+    sample = torch.ones(2, 4)
+    program = torch.export.export(Model().eval(), (sample,), dynamic_shapes=({0: torch.export.Dim("batch")},))
+
+    report = check_model(program)
+    assert report.verdict == "unknown"
+    assert report.fhe_cost.sequential_depth == 1
 
 
 @pytest.mark.parametrize("variant", ["mlp", "lola"])

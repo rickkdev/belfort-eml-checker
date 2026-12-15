@@ -15,7 +15,7 @@ from torch.export.graph_signature import InputKind
 from torch.fx import Node
 
 from ._name import NAME
-from .rules import DOC, classify, unknown
+from .rules import DOC, classify, exact_multiplicative_variant, unknown
 
 Sample = torch.Tensor | tuple[torch.Tensor, ...]
 BELFORT_VERSION = "0.3.0"
@@ -122,12 +122,12 @@ def _secret_names(
     return annotated or set(names)
 
 
-def _multiplication(node: Node, status: str) -> bool:
+def _multiplication(node: Node) -> bool:
     schema = getattr(node.target, "_schema", None)
     if schema is None or not schema.name.startswith("aten::"):
         return False
     op = schema.name.split("::", 1)[1].removesuffix("_")
-    return op in MULTIPLICATIONS or (op in {"pow", "div"} and status == "supported")
+    return op in MULTIPLICATIONS or exact_multiplicative_variant(node, op)
 
 
 def _compare(
@@ -222,7 +222,7 @@ def check_model(
             if rule.status == "needs-approximation":
                 approximation_ops += 1
                 depths[node] += APPROXIMATION_DEPTH
-            elif _multiplication(node, rule.status):
+            elif _multiplication(node):
                 depths[node] += MULTIPLICATION_DEPTH
         stack = node.meta.get("nn_module_stack") or {}
         layer = list(stack.values())[-1][0] if stack else ""
