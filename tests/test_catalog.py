@@ -3,6 +3,11 @@
 import json
 
 import pytest
+
+pytest.importorskip("fastapi", reason="Catalog tests require the web extra")
+pytest.importorskip("httpx", reason="Catalog tests require the web extra")
+pytest.importorskip("timm", reason="Catalog tests require the web extra")
+
 from fastapi.testclient import TestClient
 
 from belfort_eml_checker import catalog
