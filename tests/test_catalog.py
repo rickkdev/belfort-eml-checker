@@ -40,13 +40,15 @@ def test_rejects_untrusted_or_non_root_links(link):
         catalog.parse_link(link)
 
 
-def test_import_non_timm_is_never_marked_compatible(client, monkeypatch):
+@pytest.mark.parametrize("library_name", ["transformers", "tabpfn", "chronos-forecasting"])
+def test_import_non_timm_is_never_marked_compatible(client, monkeypatch, library_name):
     monkeypatch.setattr(catalog, "hf_json", lambda *args: {
-        "library_name": "transformers", "sha": "a" * 40, "downloads": 19,
+        "library_name": library_name, "sha": "a" * 40, "downloads": 19,
     })
     monkeypatch.setattr(catalog, "analyze_config", lambda *_: pytest.fail("Must not construct remote models"))
     response = client.post("/api/import", json={"link": "https://huggingface.co/org/tiny"})
     model = response.json()["imported"][0]
+    assert model["library_name"] == library_name
     assert model["verdict"] == "not-analyzed"
     assert "report" not in model
     assert client.get("/api/models").json()["models"] == [model]
