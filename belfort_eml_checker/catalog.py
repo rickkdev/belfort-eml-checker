@@ -333,7 +333,7 @@ def refresh_models():
 
 @app.get("/")
 def index():
-    html = (WEB / "index.html").read_text()
+    html = (WEB / "index.html").read_text(encoding="utf-8")
     for name in ("app.js", "style.css"):
         version = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:12]
         html = html.replace(f'/static/{name}"', f'/static/{name}?v={version}"')

@@ -1,6 +1,7 @@
 """Catalog boundary tests use public-metadata fixtures, never a network call."""
 
 import hashlib
+from html.parser import HTMLParser
 import json
 
 import pytest
@@ -41,6 +42,41 @@ def test_catalog_html_revalidates_and_versions_changed_assets(client, tmp_path, 
     assert script_url not in second.text
     assert style_url in second.text
     assert "/static/app.js?v=" + hashlib.sha256(b"updated script").hexdigest()[:12] in second.text
+
+
+def test_catalog_html_is_utf8_even_with_a_legacy_system_encoding(client, monkeypatch):
+    read_text = catalog.Path.read_text
+
+    def legacy_read_text(path, encoding=None, **kwargs):
+        return read_text(path, encoding=encoding or "cp932", **kwargs)
+
+    monkeypatch.setattr(catalog.Path, "read_text", legacy_read_text)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "↻ Refresh catalog" in response.text
+
+
+def test_refresh_feedback_is_not_hidden_by_a_closed_disclosure(client):
+    class FeedbackVisibility(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.disclosures = []
+            self.feedback_visible = False
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "details":
+                self.disclosures.append("open" in attrs)
+            if attrs.get("id") == "import-feedback":
+                self.feedback_visible = all(self.disclosures)
+
+        def handle_endtag(self, tag):
+            if tag == "details":
+                self.disclosures.pop()
+
+    page = FeedbackVisibility()
+    page.feed(client.get("/").text)
+    assert page.feedback_visible, "Refresh progress and failures must be visible without opening Import"
 
 
 @pytest.mark.parametrize("link,expected", [
