@@ -88,7 +88,9 @@ NON_EML_METADATA = GENERATIVE_TASKS | {
 }
 MAX_CATALOG_PARAMETERS = 50_000_000
 PARAMETER_HINT = re.compile(r"(?:^|[-_.])(?:[ae]|(\d+)x)?(\d+(?:\.\d+)?)([mb])(?=$|[-_.@])", re.I)
-GENERATIVE_ARCHITECTURE = re.compile(r"(?:ForCausalLM|ForImageTextToText|LMHeadModel)$", re.I)
+GENERATIVE_ARCHITECTURE = re.compile(
+    r"(?:ForCausalLM|ForImageTextToText|(?:GPT2?|OpenAIGPT|TransfoXL)LMHeadModel)$", re.I,
+)
 ONNX_GPT2_PREFIXES = ("onnx/text/machine_comprehension/gpt-2/", "onnx/validated/text/machine_comprehension/gpt-2/")
 
 

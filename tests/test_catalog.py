@@ -892,6 +892,32 @@ def test_refresh_rejects_untagged_causal_language_model_before_analysis(client, 
     assert client.get("/api/models/export").json() == []
 
 
+def test_refresh_keeps_masked_bert_lm_head_but_rejects_gpt2_lm_head(client, monkeypatch):
+    configs = {
+        "org/masked-bert": {"model_type": "bert", "architectures": ["BertLMHeadModel"], "is_decoder": False},
+        "org/causal-gpt": {"model_type": "gpt2", "architectures": ["GPT2LMHeadModel"]},
+    }
+    monkeypatch.setattr(catalog, "hf_page", lambda *_: ([
+        {"id": model_id, "library_name": "transformers", "sha": "a" * 40,
+         "pipeline_tag": "fill-mask" if model_id == "org/masked-bert" else "unlisted"}
+        for model_id in configs
+    ], None))
+    monkeypatch.setattr(catalog, "hf_json", lambda path: configs[path.split("/raw/")[0]])
+
+    def analyze(serialized):
+        assert json.loads(serialized)["config"] == configs["org/masked-bert"]
+        return {"architecture": "BertLMHeadModel", "parameters": 4_837_888,
+                "report": {"verdict": "unsupported"}}
+
+    monkeypatch.setattr(catalog, "analyze_config", analyze)
+    result = catalog.refresh(sources=("hf",))
+    assert result["analyzed"] == 1 and result["errors"] == []
+    entries = client.get("/api/models/export").json()
+    assert [(entry["id"], entry["architecture"]) for entry in entries] == [
+        ("org/masked-bert", "BertLMHeadModel"),
+    ]
+
+
 def test_import_cannot_add_filtered_models_back(client, monkeypatch):
     monkeypatch.setattr(catalog, "hf_json", lambda _: {"pipeline_tag": "text-generation"})
     result = client.post("/api/import", json={"link": "org/excluded"}).json()
