@@ -120,7 +120,7 @@ MIT licensed; not affiliated with Belfort.
 
 ## Model atlas website
 
-A searchable catalog of Hugging Face and torchvision architectures, plus two
+A searchable catalog of Hugging Face, timm, torchvision and ONNX Model Zoo entries, plus two
 clearly labeled **untrained local fixtures** for tabular and 1D sensor inputs.
 It constructs bounded, installed architectures with **random weights** and
 runs this library's static checker. It does not download
@@ -128,24 +128,28 @@ weights, execute Hub code, call Belfort, or claim encrypted compatibility.
 
 ```sh
 uv venv --python 3.12 && uv pip install --torch-backend=cpu -e '.[web,test]'
-.venv/bin/belfort-model-catalog --refresh
 .venv/bin/belfort-model-catalog --port 8000
 ```
 
 Open `http://localhost:8000`. Search by name/architecture, filter by static verdict
 and parameter count, source and input type, inspect operation reports, and export the
-visible shortlist as JSON. Paste a Hugging Face model root link, a collection
+filtered shortlist across all pages as JSON. Paste a Hugging Face model root link, a collection
 link, or a `/models?search=…` listing URL. Listings preserve library, author, task
 and sort filters, following at most two pages of eight results. Collections
 remain capped at 12 models. Non-timm Hub models remain metadata-only and
 **not analyzed**, never assumed compatible.
 
-Refresh discovers up to 160 Hub entries across 14 timm-family searches, from
-any author, with the same two-page bound. It also checks 24 torchvision
-architectures and two local fixtures: a tabular MLP and a 1D sensor CNN.
-The fixtures are not pretrained fraud detectors or time-series predictors.
-Discovery is a bounded sample, not an exhaustive Hub index. Failed searches
-are reported without removing saved entries or preventing local sources.
+**Refresh catalog** starts a background job. The page shows progress as rows
+are saved, and the catalog stays searchable during discovery and analysis.
+Refresh indexes up to 3,000 public Hub entries across timm and broader listings,
+every installed timm architecture, ONNX Model Zoo manifest metadata, 24
+torchvision architectures, and two local fixtures. ONNX records are metadata
+only. Discovery is not an exhaustive Hub index, and saved rows remain available
+if an upstream request fails. Unchanged analyses are reused.
+
+For a synchronous run, use `.venv/bin/belfort-model-catalog --refresh`.
+For a smaller run, add `--sources hf onnx timm --max-hf 150 --max-timm 10`;
+add `--force` to rerun unchanged analyses.
 
 Image analysis is limited to named, installed timm/torchvision architectures with ≤15M parameters,
 ≤2,000 classes, fixed RGB inputs ≤256×256, and 75 seconds per architecture in a

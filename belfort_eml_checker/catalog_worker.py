@@ -3,22 +3,6 @@
 import json
 import sys
 
-ARCHITECTURES = frozenset({
-    "repvgg_a0", "repvgg_a1", "resnet18", "resnet10t", "resnet18d",
-    "mobilenetv3_small_050", "mobilenetv3_small_075", "mobilenetv3_small_100",
-    "mobilenetv3_large_100", "efficientnet_b0", "tf_efficientnet_b0",
-    "ghostnet_050", "ghostnet_100", "mobilevit_xxs", "regnetx_002",
-    "regnety_002", "mnasnet_050", "mnasnet_100", "rexnet_100",
-    "resnet14t", "mobilenetv1_100", "mobilenetv2_035", "mobilenetv2_050",
-    "mobilenetv2_075", "mobilenetv2_100", "mobilenetv2_140",
-    "mobilenetv3_large_075", "mobilenetv4_conv_small", "mobilenetv4_conv_medium",
-    "efficientnet_b1", "efficientnet_b2", "efficientnet_b3",
-    "tf_efficientnet_b1", "tf_efficientnet_b2", "tf_efficientnet_b3",
-    "ghostnet_130", "ghostnetv2_100", "ghostnetv3_100", "mnasnet_075",
-    "mnasnet_140", "mnasnet_small", "regnetx_004", "regnetx_006", "regnetx_008",
-    "regnety_004", "regnety_006", "regnety_008", "repvgg_a2",
-})
-
 TORCHVISION_ARCHITECTURES = (
     "resnet18", "mobilenet_v2", "mobilenet_v3_small", "mobilenet_v3_large",
     "shufflenet_v2_x0_5", "shufflenet_v2_x1_0", "shufflenet_v2_x1_5", "shufflenet_v2_x2_0",
@@ -29,27 +13,45 @@ TORCHVISION_ARCHITECTURES = (
 )
 
 
+class OutsideBounds(ValueError):
+    pass
+
+
 def analyze(config: dict) -> dict:
     source = config.get("source", "timm")
     architecture = config.get("architecture")
     classes = config.get("num_classes", 1000)
+    if source == "timm":
+        import timm
+        allowed = timm.list_models()
+    else:
+        allowed = {"torchvision": TORCHVISION_ARCHITECTURES,
+                   "reference": ("tabular_mlp", "sensor_cnn1d")}.get(source, ())
+    if not isinstance(architecture, str) or architecture not in allowed:
+        raise OutsideBounds("This architecture is not available in the installed analyzer.")
     shape = config.get("pretrained_cfg", {}).get("input_size", [3, 224, 224])
-    allowed = {"timm": ARCHITECTURES, "torchvision": TORCHVISION_ARCHITECTURES,
-               "reference": ("tabular_mlp", "sensor_cnn1d")}
-    if source not in allowed or architecture not in allowed[source]:
-        raise ValueError("This architecture is not in the bounded local analyzer yet.")
+    if source == "timm" and config.get("use_default_input"):
+        defaults = timm.get_pretrained_cfg(architecture)
+        if defaults is not None:
+            shape = list(defaults.input_size)
     if type(classes) is not int or not 1 <= classes <= 2000:
-        raise ValueError("The local analyzer supports 1–2,000 output classes.")
+        raise OutsideBounds("The local analyzer supports 1–2,000 output classes.")
     if source != "reference" and (not isinstance(shape, list) or len(shape) != 3 or shape[0] != 3
             or any(type(n) is not int or not 1 <= n <= 256 for n in shape)):
-        raise ValueError("Expected an RGB input no larger than 256 × 256.")
+        raise OutsideBounds("Expected an RGB input no larger than 256 × 256.")
     import torch
     from belfort_eml_checker import check_model
 
     torch.set_num_threads(2)
     torch.manual_seed(0)
     if source == "timm":
-        import timm
+        # Check size without allocating weights for large architectures.
+        with torch.device("meta"):
+            probe = timm.create_model(architecture, pretrained=False, num_classes=classes)
+        if sum(p.numel() for p in probe.parameters()) > 15_000_000:
+            raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
+        del probe
+        torch.manual_seed(0)
         model = timm.create_model(architecture, pretrained=False, num_classes=classes)
         implementation = "timm " + timm.__version__
     elif source == "torchvision":
@@ -62,7 +64,7 @@ def analyze(config: dict) -> dict:
     model.eval()
     parameters = sum(p.numel() for p in model.parameters())
     if parameters > 15_000_000:
-        raise ValueError("This model exceeds the 15M parameter analysis limit.")
+        raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
     report = check_model(model, torch.zeros(1, *shape)).to_dict()
     # Repeated operations share a rule; keep evidence readable and bounded.
     unique = {}
@@ -78,7 +80,13 @@ def analyze(config: dict) -> dict:
 
 if __name__ == "__main__":
     try:
-        result = analyze(json.loads(sys.stdin.read(16384)))
+        if sys.argv[1:] == ["--list-timm"]:
+            import timm
+            result = timm.list_models()
+        else:
+            result = analyze(json.loads(sys.stdin.read(16384)))
+    except OutsideBounds as exc:
+        result = {"error": str(exc), "skipped": True}
     except Exception as exc:
         result = {"error": f"Local analysis unavailable: {type(exc).__name__}: {str(exc)[:300]}"}
     print(json.dumps(result))
