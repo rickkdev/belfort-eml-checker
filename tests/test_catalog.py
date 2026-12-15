@@ -889,6 +889,11 @@ def test_targeted_refresh_analyzes_untagged_waveform(client, monkeypatch):
     record = catalog.find_record(model_id)
     assert record["input_shape"] == [1, 4096]
     assert record["verdict"] == "unsupported"
+    assert record["task"] == "unlisted"
+    assert record["report"]["input_type"] == "audio"
+    audio = client.get("/api/models?input_type=audio").json()["models"]
+    assert [(model["id"], model["input_type"]) for model in audio] == [(model_id, "audio")]
+    assert client.get("/api/models?input_type=other").json()["models"] == []
 
 
 def test_legacy_sqlite_data_is_migrated(client):

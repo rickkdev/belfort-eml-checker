@@ -100,7 +100,12 @@ ONNX_VISION_PREFIXES = ("onnx/vision/", "onnx/validated/vision/")
 def model_input_type(record):
     if record.get("source") == "ONNX Model Zoo" and record["id"].startswith(ONNX_VISION_PREFIXES):
         return "image"
-    return input_type(record.get("task"))
+    modality = input_type(record.get("task"))
+    if modality == "other":
+        inferred = (record.get("report") or {}).get("input_type")
+        if inferred in {"audio", "text"}:
+            return inferred
+    return modality
 
 
 FIELDS = {"model_id": "TEXT", "source": "TEXT", "input_type": "TEXT", "verdict": "TEXT",

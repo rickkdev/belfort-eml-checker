@@ -137,7 +137,7 @@ def graph_inputs(model, config, modality, torch):
         def forward(self, *args):
             return self.model(**dict(zip(names, args)))
 
-    return Forward(), tuple(samples)
+    return Forward(), tuple(samples), "text" if names[0] == "input_ids" else "audio"
 
 
 def transformer_model(raw, max_parameters, modality):
@@ -153,5 +153,5 @@ def transformer_model(raw, max_parameters, modality):
         raise OutsideBounds("This model exceeds the 15M parameter analysis limit.")
     del probe
     torch.manual_seed(0)
-    model, samples = graph_inputs(model_class(config), config, modality, torch)
-    return model, samples, "transformers " + transformers.__version__, model_class.__name__
+    model, samples, input_type = graph_inputs(model_class(config), config, modality, torch)
+    return model, samples, "transformers " + transformers.__version__, model_class.__name__, input_type

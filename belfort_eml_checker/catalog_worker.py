@@ -74,7 +74,7 @@ def analyze(config: dict) -> dict:
     torch.set_num_threads(2)
     torch.manual_seed(0)
     if source == "transformers":
-        model, sample, implementation, architecture = transformer_model(
+        model, sample, implementation, architecture, input_type = transformer_model(
             config["config"], MAX_PARAMETERS, config.get("modality", "text"),
         )
     elif source == "torchaudio":
@@ -102,6 +102,7 @@ def analyze(config: dict) -> dict:
               "implementation": implementation}
     if source == "transformers":
         result["architecture"] = architecture
+        report["input_type"] = input_type
     return result
 
 
