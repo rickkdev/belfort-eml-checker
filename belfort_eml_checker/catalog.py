@@ -71,7 +71,16 @@ def parse_link(link: str):
     path = parsed.path.strip("/")
     if path == "models":
         query = parse_qs(parsed.query)
-        return "listing", query.get("search", [""])[0][:100]
+        if (set(query) - {"search", "author", "sort", "filter", "library", "pipeline_tag"}
+                or any(len(values) != 1 for values in query.values())
+                or query.get("filter", ["timm"])[0] != "timm"
+                or query.get("library", ["timm"])[0] != "timm"
+                or query.get("pipeline_tag", ["image-classification"])[0] != "image-classification"):
+            raise ValueError("This first adapter supports timm image listings; remove unsupported filters.")
+        fields = {key: values[0][:100] for key, values in query.items() if key in {"search", "author", "sort"}}
+        if fields.get("sort", "downloads") not in {"downloads", "likes", "trending", "trendingScore", "lastModified", "createdAt"}:
+            raise ValueError("Use a downloads, likes, trending, or date sort filter.")
+        return "listing", fields
     if path.startswith("collections/"):
         slug = path.removeprefix("collections/")
         if SLUG.fullmatch(slug):
@@ -87,7 +96,7 @@ def resolve_link(link):
         return [value]
     if kind == "listing":
         # Listings are intentionally scoped to timm: a safe, reproducible first adapter.
-        data = hf_json("api/models", {"filter": "timm", "search": value, "sort": "downloads", "direction": -1, "limit": 12})
+        data = hf_json("api/models", {"filter": "timm", "sort": "downloads", "direction": -1, "limit": 12, **value})
         return [m["id"] for m in data if SLUG.fullmatch(m.get("id", ""))][:12]
     data = hf_json("api/collections/" + value)
     return [m["id"] for m in data.get("items", []) if m.get("type") == "model" and SLUG.fullmatch(m.get("id", ""))][:12]

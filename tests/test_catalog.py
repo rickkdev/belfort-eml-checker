@@ -17,7 +17,7 @@ def client(tmp_path, monkeypatch):
 @pytest.mark.parametrize("link,expected", [
     ("timm/resnet18.a1_in1k", ("model", "timm/resnet18.a1_in1k")),
     ("https://huggingface.co/timm/resnet18.a1_in1k/", ("model", "timm/resnet18.a1_in1k")),
-    ("https://huggingface.co/models?search=repvgg&sort=downloads", ("listing", "repvgg")),
+    ("https://huggingface.co/models?search=repvgg&sort=downloads", ("listing", {"search": "repvgg", "sort": "downloads"})),
     ("https://huggingface.co/collections/timm/small-models-123", ("collection", "timm/small-models-123")),
 ])
 def test_supported_links(link, expected):
@@ -95,6 +95,22 @@ def test_listing_and_collection_are_bounded(monkeypatch):
     assert len(catalog.resolve_link("https://huggingface.co/models?search=tiny")) == 12
     assert calls[-1][1]["filter"] == "timm"
     assert len(catalog.resolve_link("https://huggingface.co/collections/org/tiny-123")) == 12
+
+
+def test_listing_preserves_author_filter(monkeypatch):
+    calls = []
+    def metadata(path, params=None):
+        calls.append(params)
+        return []
+    monkeypatch.setattr(catalog, "hf_json", metadata)
+    catalog.resolve_link("https://huggingface.co/models?author=alice&search=resnet18&sort=likes")
+    assert calls[0]["author"] == "alice"
+    assert calls[0]["sort"] == "likes"
+
+
+def test_unsupported_listing_filter_does_not_import_different_list():
+    with pytest.raises(ValueError, match="filter"):
+        catalog.parse_link("https://huggingface.co/models?pipeline_tag=text-generation")
 
 
 def test_invalid_link_and_busy_import(client):
