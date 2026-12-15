@@ -161,13 +161,23 @@ def test_secret_annotation_with_multiple_variadic_inputs(belfort):
     (nn.AvgPool2d, (1, 3, 8, 8), {"ceil_mode": True}, "unsupported"),
     (nn.AvgPool2d, (1, 3, 8, 8), {"padding": 1, "divisor_override": 9}, "supported"),
     (nn.AvgPool2d, (1, 3, 8, 8), {}, "supported"),
+    (nn.AvgPool1d, (1, 3, 8), {"ceil_mode": True, "stride": 1}, "supported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"ceil_mode": True, "stride": 1}, "supported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"ceil_mode": True, "include_pad": True}, "unsupported"),
+    (nn.AvgPool2d, (1, 3, 8, 8), {"ceil_mode": True, "divisor_override": 9}, "supported"),
 ])
 def test_avg_pool_divisor(pool, shape, options, expected, belfort):
-    model = pool(3, stride=2, count_include_pad=False, **options).eval()
+    options = dict(options)
+    stride = options.pop("stride", 2)
+    include_pad = options.pop("include_pad", False)
+    model = pool(3, stride=stride, count_include_pad=include_pad, **options).eval()
     report = check_model(model, torch.zeros(shape), local_compile=True)
     assert report.verdict == expected
     assert report.local_compile.status == ("rejected" if expected == "unsupported" else "accepted")
     assert not report.local_compile.mismatches
+    if stride != 1 and options.get("ceil_mode") and expected == "unsupported":
+        assert "ceil_mode=False" in report.operations[0].fix
+        assert "count_include_pad=True" not in report.operations[0].fix
 
 
 def test_unknown_does_not_become_supported_after_local_acceptance(belfort):

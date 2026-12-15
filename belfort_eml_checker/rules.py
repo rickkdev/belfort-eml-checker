@@ -174,10 +174,20 @@ def classify(node: Node, encrypted: set[Node]) -> Rule:
         ceil_mode = arg(node, "ceil_mode", 4, False)
         include_pad = arg(node, "count_include_pad", 5, True)
         divisor = arg(node, "divisor_override", 6) if op == "avg_pool2d" else None
-        if not include_pad and divisor is None and (padded or ceil_mode):
+        stride = arg(node, "stride", 2) or arg(node, "kernel_size", 1)
+        non_unit_stride = any(s != 1 for s in stride) if isinstance(stride, (list, tuple)) else stride != 1
+        if divisor is None and ceil_mode and non_unit_stride:
             return unsupported(
-                "Excluding padding with nonzero padding or ceil mode lowers to indexed Linalg.",
-                "Set count_include_pad=True, or remove padding and use ceil_mode=False if the shape permits.",
+                "Ceil-mode average pooling with non-unit stride lowers to indexed Linalg.",
+                "Use ceil_mode=False; if excluding nonzero padding, also remove padding or include it."
+                + (" Alternatively, use a fixed divisor_override." if op == "avg_pool2d" else ""),
+                "Can change the output shape or border averages; validate on held-out data.",
+                INDEXED,
+            )
+        if divisor is None and not include_pad and padded:
+            return unsupported(
+                "Excluding nonzero padding from the divisor lowers to indexed Linalg.",
+                "Set count_include_pad=True, or remove padding if the output shape permits.",
                 "Changes border averages or output shape; validate on held-out data.",
                 INDEXED,
             )
